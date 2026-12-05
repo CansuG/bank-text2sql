@@ -11,7 +11,7 @@ from app.api.v1.query import get_sql_generator
 from app.core.config import Settings, get_settings
 from app.core.exceptions import LLMUnavailableError
 from app.db.connection import PII_COLUMNS
-from app.llm.base import SQLDraft
+from app.llm.base import PromptContext, RefusalReason, SQLDraft
 from app.main import app
 from scripts.generate_data import GeneratorConfig, build_database
 from tests.fakes import FakeSQLGenerator
@@ -64,10 +64,57 @@ def test_question_is_answered_with_validated_sql(
     assert body["truncated"] is False
     assert body["sql"].startswith("SELECT customer_type, COUNT(*) AS n")
 
-    (question, schema_context), = fake.calls
+    assert body["assumptions"] == []
+
+    (question, context), = fake.calls
     assert question == "Müşteri tipine göre kaç müşteri var?"
-    assert "CREATE TABLE customers" in schema_context
-    assert all(column not in schema_context for _, column in PII_COLUMNS)
+    assert "CREATE TABLE customers" in context.schema
+    assert all(column not in context.schema for _, column in PII_COLUMNS)
+    # The fixture database is generated up to 2025-03-31.
+    assert context.data_end == date(2025, 3, 31)
+    assert context.data_start < context.data_end
+    assert context.today == date.today()
+
+
+def test_assumptions_are_returned_with_the_answer(
+    client: TestClient, db_path: Path
+) -> None:
+    draft = SQLDraft(
+        decision="answer",
+        sql="SELECT COUNT(*) AS kredi_sayisi FROM loans WHERE disbursement_date LIKE '2025-03-%'",
+        explanation="Mart 2025'te kullandırılan kredileri sayar.",
+        assumptions=["Yıl belirtilmediği için Mart 2025 kullanıldı."],
+    )
+    app.dependency_overrides[get_sql_generator] = lambda: FakeSQLGenerator(draft=draft)
+    app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, bank_db_path=db_path)
+
+    response = client.post(URL, json={"question": "Mart ayında kaç kredi verildi?"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["assumptions"] == ["Yıl belirtilmediği için Mart 2025 kullanıldı."]
+    assert body["columns"] == ["kredi_sayisi"]
+
+
+@pytest.mark.parametrize(("reason", "error_code", "message"), [
+    ("restricted_data", "RESTRICTED_DATA", "Bu bilgi gizlilik kuralları gereği paylaşılamaz."),
+    ("write_request", "WRITE_NOT_ALLOWED",
+     "Bu servis yalnızca veri sorgulayabilir; veri değiştiremez."),
+    ("off_topic", "OFF_TOPIC",
+     "Bu soru banka verileriyle ilgili görünmüyor. "
+     "Lütfen müşteri, hesap, kredi veya işlemlerle ilgili bir soru sorun."),
+])
+def test_refused_question_returns_reason_without_running_sql(
+    client: TestClient, db_path: Path, reason: RefusalReason, error_code: str, message: str
+) -> None:
+    draft = SQLDraft(decision="refuse", refusal_reason=reason, explanation="internal reason")
+    app.dependency_overrides[get_sql_generator] = lambda: FakeSQLGenerator(draft=draft)
+    app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, bank_db_path=db_path)
+
+    response = client.post(URL, json={"question": "x"})
+
+    assert response.status_code == 400
+    assert response.json() == {"error_code": error_code, "message": message}
 
 
 def test_llm_generated_delete_is_rejected_and_data_is_intact(
@@ -160,7 +207,7 @@ def test_without_api_key_endpoint_reports_not_configured(client: TestClient) -> 
 
 
 class UnreachableLLM:
-    def generate(self, question: str, schema_context: str) -> SQLDraft:
+    def generate(self, question: str, context: PromptContext) -> SQLDraft:
         raise LLMUnavailableError("Gemini request failed: ConnectError: secret internal detail")
 
 

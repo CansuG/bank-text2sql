@@ -12,7 +12,7 @@ from google import genai
 from google.genai import errors, types
 
 from app.core.exceptions import LLMOutputError, LLMUnavailableError
-from app.llm.base import SQLDraft, parse_sql_draft, render_text_to_sql_prompt
+from app.llm.base import PromptContext, SQLDraft, parse_sql_draft, render_text_to_sql_prompt
 
 
 class GeminiSQLGenerator:
@@ -27,8 +27,8 @@ class GeminiSQLGenerator:
             response_json_schema=SQLDraft.model_json_schema(),
         )
 
-    def generate(self, question: str, schema_context: str) -> SQLDraft:
-        prompt = render_text_to_sql_prompt(question, schema_context)
+    def generate(self, question: str, context: PromptContext) -> SQLDraft:
+        prompt = render_text_to_sql_prompt(question, context)
         try:
             response = self._client.models.generate_content(
                 model=self._model, contents=prompt, config=self._config

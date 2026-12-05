@@ -1,6 +1,7 @@
 """GeminiSQLGenerator against a stubbed SDK call: no network, no real API key."""
 
 from collections.abc import Callable
+from datetime import date
 from types import SimpleNamespace
 from typing import Any
 
@@ -10,11 +11,14 @@ from google import genai
 from google.genai import errors
 
 from app.core.exceptions import LLMOutputError, LLMUnavailableError
-from app.llm.base import SQLDraft
+from app.llm.base import PromptContext, SQLDraft
 from app.llm.gemini import GeminiSQLGenerator, build_gemini_generator
 
 MODEL = "gemini-test-model"
 SCHEMA = "CREATE TABLE customers (customer_id INTEGER PRIMARY KEY, city TEXT);"
+CONTEXT = PromptContext(
+    schema=SCHEMA, today=date(2026, 12, 5), data_start=date(2023, 1, 2), data_end=date(2026, 9, 30)
+)
 
 
 def make_generator(
@@ -37,16 +41,19 @@ def text_response(text: str | None) -> SimpleNamespace:
 
 
 def test_valid_json_answer_becomes_sql_draft(monkeypatch: pytest.MonkeyPatch) -> None:
-    raw = '{"sql": "SELECT city FROM customers", "explanation": "Şehirler"}'
+    raw = '{"decision": "answer", "sql": "SELECT city FROM customers", "explanation": "Şehirler"}'
     generator, calls = make_generator(monkeypatch, lambda: text_response(raw))
 
-    draft = generator.generate("Müşteriler hangi şehirlerde?", SCHEMA)
+    draft = generator.generate("Müşteriler hangi şehirlerde?", CONTEXT)
 
-    assert draft == SQLDraft(sql="SELECT city FROM customers", explanation="Şehirler")
+    assert draft == SQLDraft(
+        decision="answer", sql="SELECT city FROM customers", explanation="Şehirler"
+    )
     (call,) = calls
     assert call["model"] == MODEL
     assert "Müşteriler hangi şehirlerde?" in call["contents"]
     assert SCHEMA in call["contents"]
+    assert "Today is 2026-12-05" in call["contents"]
     assert call["config"].response_mime_type == "application/json"
     assert call["config"].response_json_schema == SQLDraft.model_json_schema()
 
@@ -54,18 +61,18 @@ def test_valid_json_answer_becomes_sql_draft(monkeypatch: pytest.MonkeyPatch) ->
 @pytest.mark.parametrize("raw", [
     "not json",
     '{"sql": ""}',
-    '{"sql": "SELECT 1", "extra": "field"}',
+    '{"decision": "answer", "sql": "SELECT 1", "extra": "field"}',
 ])
 def test_invalid_answer_is_an_output_error(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
     generator, _ = make_generator(monkeypatch, lambda: text_response(raw))
     with pytest.raises(LLMOutputError):
-        generator.generate("x", SCHEMA)
+        generator.generate("x", CONTEXT)
 
 
 def test_empty_answer_is_an_output_error(monkeypatch: pytest.MonkeyPatch) -> None:
     generator, _ = make_generator(monkeypatch, lambda: text_response(None))
     with pytest.raises(LLMOutputError, match="no text"):
-        generator.generate("x", SCHEMA)
+        generator.generate("x", CONTEXT)
 
 
 @pytest.mark.parametrize("error", [
@@ -83,7 +90,7 @@ def test_provider_failures_become_unavailable(
 
     generator, _ = make_generator(monkeypatch, fail)
     with pytest.raises(LLMUnavailableError) as excinfo:
-        generator.generate("x", SCHEMA)
+        generator.generate("x", CONTEXT)
     assert excinfo.value.__cause__ is error
 
 

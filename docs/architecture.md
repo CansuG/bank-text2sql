@@ -35,12 +35,12 @@ are sent.
 | Error hierarchy | `app/core/exceptions.py` | `AppError` and subclasses. Each class carries an HTTP status, an `error_code` and a Turkish `user_message`. The `detail` text is for logs only. |
 | SQL validator | `app/pipeline/steps/sql_validator.py` | `validate_sql`: checks the sqlglot AST and returns SQL regenerated from that AST. |
 | Read-only connection | `app/db/connection.py` | `open_readonly`, `execute_readonly_query`, `QueryResult`, the authorizer (`_authorizer`), error mapping (`_classify`) and `PII_COLUMNS`. |
-| LLM interface | `app/llm/base.py` | `SQLGenerator` (Protocol), `SQLDraft` (Pydantic model), `parse_sql_draft`, `render_text_to_sql_prompt`. |
+| LLM interface | `app/llm/base.py` | `SQLGenerator` (Protocol), `SQLDraft` (Pydantic model: `decision` is `answer` with `sql` and `assumptions`, or `refuse` with a `refusal_reason`), `PromptContext` (schema, today, data period), `parse_sql_draft`, `render_text_to_sql_prompt`. |
 | Provider selection | `app/llm/factory.py` | `build_sql_generator`: picks the implementation registered for `LLM_PROVIDER` and checks that `LLM_API_KEY` and `LLM_MODEL` are set. |
 | Gemini provider | `app/llm/gemini.py` | `GeminiSQLGenerator` (Google Gen AI SDK, `models.generate_content`). Asks for JSON matching `SQLDraft`'s JSON schema, parses the answer with `parse_sql_draft`, and maps SDK and network errors to `LLMUnavailableError`. `build_gemini_generator` caches one client per configuration. |
-| Prompt template | `app/llm/prompts/text_to_sql.md` | Provider-agnostic prompt with `$schema` and `$question` placeholders. |
+| Prompt template | `app/llm/prompts/text_to_sql.md` | Provider-agnostic prompt with `$schema`, `$today`, `$data_start`, `$data_end` and `$question` placeholders. Holds the refusal rules, the rule for open time expressions (most recent matching period, gaps in the data named in the assumptions) and the output rules (Turkish explanation, column aliases). |
 | Schema context | `app/llm/schema_context.py` | `build_schema_context` / `load_schema_context`: the schema text the LLM sees, derived from `app/db/schema.sql` with PII columns removed. |
-| Pipeline | `app/pipeline/text_to_sql.py` | `run_text_to_sql`: draft, then validate, then execute. Returns `TextToSQLResult`. |
+| Pipeline | `app/pipeline/text_to_sql.py` | `run_text_to_sql`: build the prompt context, draft, turn a refusal into its error (`REFUSAL_ERRORS`), then validate and execute. Returns `TextToSQLResult`. `load_data_period` reads the first and last balance date (cached per file and modification time). |
 | Database schema | `app/db/schema.sql` | Tables, CHECK constraints and indexes for the synthetic bank. |
 | Synthetic data generator | `scripts/generate_data.py` | `build_database` and `GeneratorConfig` (seeded, reproducible), plus a post-generation `validate` step. The CLI writes to `data/generated/bank.db` by default; this folder is gitignored. |
 | Test double | `tests/fakes.py` | `FakeSQLGenerator`: returns a fixed SQL string and records its calls. Application code never imports it. |
@@ -56,6 +56,13 @@ Error classes (`app/core/exceptions.py`):
 | `LLMOutputError` | 502 | `LLM_INVALID_OUTPUT` | The provider returned no text, or `parse_sql_draft` rejects its output. |
 | `LLMUnavailableError` | 502 | `LLM_UNAVAILABLE` | The provider call failed: an API error (for example quota, invalid key, overload) or a network error or timeout (`LLM_TIMEOUT_SECONDS`). |
 | `LLMNotConfiguredError` | 503 | `LLM_NOT_CONFIGURED` | `LLM_PROVIDER` is unknown, or `LLM_API_KEY` or `LLM_MODEL` is empty. |
+| `RestrictedDataRequestError` | 400 | `RESTRICTED_DATA` | The LLM refuses a request for personal data. |
+| `WriteRequestError` | 400 | `WRITE_NOT_ALLOWED` | The LLM refuses a request to add, change or delete data. |
+| `OffTopicQuestionError` | 400 | `OFF_TOPIC` | The LLM refuses a question the database cannot answer: general knowledge, chit-chat, meaningless input, or an attempt to change its instructions. |
+
+The three refusal errors share the base class `QuestionRejectedError`. A refusal is a
+user-experience signal, not a safety control: if the LLM answers instead of refusing, the
+safety layers in section 4 still block unsafe SQL.
 
 ## 3. Request flow
 
@@ -65,19 +72,24 @@ Error classes (`app/core/exceptions.py`):
 2. **Dependencies** (`app/api/v1/query.py`, `app/core/config.py`). `get_sql_generator`
    provides the `SQLGenerator` through `build_sql_generator` (`app/llm/factory.py`), or
    raises `LLMNotConfiguredError`. `get_settings` provides `Settings`.
-3. **Schema context** (`app/pipeline/text_to_sql.py` → `app/llm/schema_context.py`).
-   `run_text_to_sql` loads the PII-free schema text (built once, then cached).
+3. **Prompt context** (`app/pipeline/text_to_sql.py` → `app/llm/schema_context.py`).
+   `run_text_to_sql` builds a `PromptContext`: the PII-free schema text (built once, then
+   cached), today's date, and the period the data covers (`load_data_period`).
 4. **Draft** (`app/llm/base.py`, `app/llm/gemini.py`). `generator.generate(question,
-   schema_context)` fills the prompt template, calls the provider and parses its JSON
-   answer into a `SQLDraft`. The SQL inside it is untrusted at this point.
+   context)` fills the prompt template, calls the provider and parses its JSON answer into
+   a `SQLDraft`. If the draft is a refusal, the pipeline raises the matching
+   `QuestionRejectedError` subclass and no SQL runs. Otherwise the SQL is still untrusted
+   at this point. The service answers one message at a time and never asks back: when a
+   time expression is open ("Eylül", "bu ay"), the LLM picks the most recent matching
+   period and says so in `assumptions`.
 5. **Validate** (`app/pipeline/steps/sql_validator.py`). `validate_sql` parses the draft,
    enforces the rules in section 4 and returns normalized SQL without comments.
 6. **Execute** (`app/db/connection.py`). `execute_readonly_query` opens a fresh read-only
    connection, runs the validated SQL with a timeout and a row cap, then closes the
    connection.
 7. **Respond** (`app/api/v1/query.py`, `app/main.py`). `query` builds a `QueryResponse`
-   with the question, the executed SQL, the columns, the rows, `row_count`, `truncated`
-   and `elapsed_ms`. If any step raises an `AppError`, `handle_app_error` logs the
+   with the question, the executed SQL, the explanation, the `assumptions`, the columns,
+   the rows, `row_count`, `truncated` and `elapsed_ms`. If any step raises an `AppError`, `handle_app_error` logs the
    `detail` and returns an `ErrorResponse` (`error_code`, `message`) with the error's
    status code.
 
@@ -94,9 +106,10 @@ sequenceDiagram
     C->>API: POST /api/v1/query {question}
     API->>API: QueryRequest validation (422 on failure)
     API->>P: question, generator, settings
-    P->>P: load_schema_context (PII removed)
-    P->>L: generate(question, schema_context)
-    L-->>P: SQLDraft
+    P->>P: PromptContext (PII-free schema, today, data period)
+    P->>L: generate(question, context)
+    L-->>P: SQLDraft (answer or refuse)
+    Note over P: refuse → 400 RESTRICTED_DATA / WRITE_NOT_ALLOWED / OFF_TOPIC
     P->>V: draft.sql
     V-->>P: normalized SELECT
     P->>DB: SQL, timeout, max_rows
@@ -117,12 +130,13 @@ each reject writes on their own; neither depends on the other.
    - *Where:* `QueryRequest` in `app/schemas/query.py`.
    - *Tests:* `test_invalid_request_is_rejected` (`tests/integration/test_query_endpoint.py`).
 2. **LLM output validation.**
-   - *Blocks:* malformed provider output: invalid JSON, a missing or empty `sql`, extra
-     fields. `SQLDraft` uses `extra="forbid"`.
+   - *Blocks:* malformed provider output: invalid JSON, an unknown `decision` or
+     `refusal_reason`, an answer without `sql`, a refusal without a reason or with `sql`,
+     more than five assumptions, extra fields. `SQLDraft` uses `extra="forbid"`.
    - *Where:* `SQLDraft` and `parse_sql_draft` in `app/llm/base.py`, called by every
      provider implementation (`GeminiSQLGenerator`).
-   - *Tests:* `test_valid_llm_json_is_parsed`, `test_invalid_llm_output_is_rejected`
-     (`tests/unit/test_llm_base.py`); `test_invalid_answer_is_an_output_error`,
+   - *Tests:* `test_answer_json_is_parsed`, `test_refusal_json_is_parsed`,
+     `test_invalid_llm_output_is_rejected` (`tests/unit/test_llm_base.py`); `test_invalid_answer_is_an_output_error`,
      `test_empty_answer_is_an_output_error` (`tests/unit/test_gemini_generator.py`).
 3. **AST validation, before execution.**
    - *Blocks:* parse failures, empty input and multiple statements. Also any root that is
@@ -229,6 +243,9 @@ each reject writes on their own; neither depends on the other.
   - SQL AST validator.
   - LLM interface with a fake generator.
   - Gemini provider and provider selection (`LLM_PROVIDER`), the first item of Phase 2.
+  - Single-message behaviour: the LLM refuses restricted-data, write and off-topic
+    questions with a clear message, and states the assumptions it made (for example the
+    period it chose for an open time expression).
   - Text-to-SQL pipeline and `POST /api/v1/query`.
   - Error hierarchy and handler.
   - Unit and integration tests.
@@ -245,12 +262,12 @@ each reject writes on their own; neither depends on the other.
    schema context. This improves accuracy without retrieval, and it is the material that
    Phase 3 retrieval searches.
 3. **Deterministic time-expression parser.** Expressions such as "geçen ay", "Eylül" or
-   "son 3 ay" become exact date ranges in code; the LLM does not compute dates.
-4. **Rule-based guardrail and intent check.** Off-topic questions, write intents and
-   requests for PII are rejected before the LLM is called.
-5. **Clarifying questions.** Ambiguous questions (which period? which segment?) get a
-   question back instead of SQL.
-6. **Audit logging and structlog configuration.** Each question, the generated SQL and the
+   "son 3 ay" become exact date ranges in code, and the assumption text comes from code.
+   Today the LLM applies the prompt's rule itself, which is less reliable.
+4. **Rule-based guardrail.** Obvious off-topic questions, write intents and PII requests
+   are rejected by keyword rules before the LLM is called, saving a call. The LLM's own
+   refusal stays as the second check.
+5. **Audit logging and structlog configuration.** Each question, the generated SQL and the
    outcome are recorded in `AUDIT_DB_PATH` (in config but unused today). structlog runs
    with its defaults today. Exceptions that are not `AppError` are also mapped to the JSON
    error format (see Known limitations).

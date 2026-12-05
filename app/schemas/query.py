@@ -19,6 +19,8 @@ class QueryResponse(BaseModel):
     question: str
     sql: str
     explanation: str
+    # How the model read ambiguous parts of the question (e.g. the period it chose), in Turkish.
+    assumptions: list[str]
     columns: list[str]
     rows: list[list[CellValue]]
     row_count: int

@@ -32,6 +32,7 @@ def query(
         question=outcome.question,
         sql=outcome.sql,
         explanation=outcome.explanation,
+        assumptions=list(outcome.assumptions),
         columns=outcome.result.columns,
         rows=[list(row) for row in outcome.result.rows],
         row_count=len(outcome.result.rows),

@@ -5,11 +5,11 @@ NL (Turkish) -> SQL over a synthetic SQLite banking DB, FastAPI. LLM only drafts
 ## Source map
 - `app/main.py` — FastAPI app, includes routers, `AppError` -> JSON handler (`ErrorResponse{error_code, message}`).
 - `app/api/v1/query.py` — `POST /api/v1/query`; deps `get_sql_generator` (calls `build_sql_generator`) and `get_settings`.
-- `app/pipeline/text_to_sql.py` — `run_text_to_sql`: generate -> `validate_sql` -> `execute_readonly_query`.
+- `app/pipeline/text_to_sql.py` — `run_text_to_sql`: `PromptContext` (with `load_data_period`, cached by path+mtime) -> generate -> refusal => `REFUSAL_ERRORS` (400 `QuestionRejectedError` subclasses) -> `validate_sql` -> `execute_readonly_query`. Single-message service: no clarifying questions; open time expressions use the latest matching period, stated in `assumptions`.
 - `app/pipeline/steps/sql_validator.py` — sqlglot AST checks; returns SQL regenerated from the AST (comments stripped). Execute that, never raw LLM text.
 - `app/db/connection.py` — read-only execution layers + `PII_COLUMNS` (single source of truth for PII).
 - `app/db/schema.sql` — schema (DDL + conventions comments); also the source for the LLM schema context.
-- `app/llm/base.py` — `SQLGenerator` Protocol, `SQLDraft` (Pydantic), `parse_sql_draft`, `render_text_to_sql_prompt` (string.Template `$schema`/`$question`).
+- `app/llm/base.py` — `SQLGenerator` Protocol (`generate(question, PromptContext)`), `SQLDraft` (`decision` answer|refuse; answer: `sql`+`assumptions`; refuse: `refusal_reason` restricted_data|write_request|off_topic; consistency enforced by a model validator), `PromptContext` (schema, today, data_start, data_end), `parse_sql_draft`, `render_text_to_sql_prompt` (string.Template `$schema`/`$today`/`$data_start`/`$data_end`/`$question`; no other `$` allowed in the template).
 - `app/llm/factory.py` — `build_sql_generator(settings)`: `_BUILDERS` registry keyed by `LLM_PROVIDER`; empty key/model or unknown provider -> `LLMNotConfiguredError`. New provider = new module + one registry entry.
 - `app/llm/gemini.py` — `GeminiSQLGenerator` (google-genai `models.generate_content`, JSON schema from `SQLDraft`); `errors.APIError`/`httpx2.HTTPError` -> `LLMUnavailableError`; empty text -> `LLMOutputError`. `build_gemini_generator` is `lru_cache`d.
 - `app/llm/schema_context.py` — schema text for the LLM with PII columns and constraints mentioning them removed.
@@ -28,7 +28,7 @@ NL (Turkish) -> SQL over a synthetic SQLite banking DB, FastAPI. LLM only drafts
 - `WITH RECURSIVE` is deliberately rejected (authorizer lacks SQLITE_RECURSIVE); documented in README "Known limitations".
 - PII (`customers.full_name`, `national_id`, `tax_no`) never reaches the LLM prompt nor responses; add new PII only to `PII_COLUMNS`.
 - All data is synthetic; never add real customer data.
-- Every LLM output is validated (Pydantic, then SQL AST) before use.
+- Every LLM output is validated (Pydantic, then SQL AST) before use. LLM refusals are UX only, never a safety control.
 - No hardcoded secrets; config via `.env` (template `.env.example`).
 - No new project dependencies without asking the user. Serena stays out of pyproject.
 

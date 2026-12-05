@@ -68,3 +68,29 @@ class LLMUnavailableError(AppError):
     status_code = 502
     error_code = "LLM_UNAVAILABLE"
     user_message = "Dil modeli servisine şu anda ulaşılamıyor. Lütfen daha sonra tekrar deneyin."
+
+
+class QuestionRejectedError(AppError):
+    """The LLM declined to answer the question. Subclasses say why."""
+
+    status_code = 400
+    error_code = "QUESTION_REJECTED"
+    user_message = "Bu soru yanıtlanamıyor."
+
+
+class RestrictedDataRequestError(QuestionRejectedError):
+    error_code = "RESTRICTED_DATA"
+    user_message = "Bu bilgi gizlilik kuralları gereği paylaşılamaz."
+
+
+class WriteRequestError(QuestionRejectedError):
+    error_code = "WRITE_NOT_ALLOWED"
+    user_message = "Bu servis yalnızca veri sorgulayabilir; veri değiştiremez."
+
+
+class OffTopicQuestionError(QuestionRejectedError):
+    error_code = "OFF_TOPIC"
+    user_message = (
+        "Bu soru banka verileriyle ilgili görünmüyor. "
+        "Lütfen müşteri, hesap, kredi veya işlemlerle ilgili bir soru sorun."
+    )

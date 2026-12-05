@@ -1,15 +1,21 @@
 """Test doubles. Nothing here is imported by application code."""
 
-from app.llm.base import SQLDraft
+from app.llm.base import PromptContext, SQLDraft
 
 
 class FakeSQLGenerator:
-    """Returns a canned SQL string and records what it was asked."""
+    """Returns a canned draft and records what it was asked.
 
-    def __init__(self, sql: str) -> None:
-        self.sql = sql
-        self.calls: list[tuple[str, str]] = []
+    `FakeSQLGenerator("SELECT ...")` answers with that SQL; pass `draft=` for refusals or
+    answers with assumptions.
+    """
 
-    def generate(self, question: str, schema_context: str) -> SQLDraft:
-        self.calls.append((question, schema_context))
-        return SQLDraft(sql=self.sql, explanation="canned answer from FakeSQLGenerator")
+    def __init__(self, sql: str = "", *, draft: SQLDraft | None = None) -> None:
+        self.draft = draft or SQLDraft(
+            decision="answer", sql=sql, explanation="canned answer from FakeSQLGenerator"
+        )
+        self.calls: list[tuple[str, PromptContext]] = []
+
+    def generate(self, question: str, context: PromptContext) -> SQLDraft:
+        self.calls.append((question, context))
+        return self.draft

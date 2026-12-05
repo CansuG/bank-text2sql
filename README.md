@@ -13,8 +13,8 @@ How it works, the safety layers and the key design decisions: [docs/architecture
 - [ ] Phase 1 – Foundation (partially done): data generator, read-only execution, SQL validator
       and `POST /api/v1/query` are done. Schema docs moved to Phase 2.
 - [ ] Phase 2 – Smart pipeline: selectable LLM providers (Gemini done; Anthropic, OpenAI and
-      others next), semantic layer and schema docs, time parser, guardrail and intent
-      check, clarification, audit logging
+      others next), refusals and stated assumptions (done), semantic layer and schema docs,
+      time parser, rule-based guardrail, audit logging
 - [ ] Phase 3 – Evaluation set, then schema RAG measured against it
 - [ ] Phase 4 – Productionization: Docker, CI, drop the unused `httpx` dev dependency
 
@@ -58,8 +58,13 @@ Supported today: Gemini. In `.env` set `LLM_PROVIDER=gemini`, a specific model i
 AI Studio in `LLM_API_KEY`. `.env` is gitignored; never commit it. Without these values the
 endpoint answers `503 LLM_NOT_CONFIGURED`.
 
-Each question and the schema (without PII columns) are sent to the provider. Query results
-are not.
+Each question, today's date, the data period and the schema (without PII columns) are sent
+to the provider. Query results are not.
+
+The service answers one message at a time. When a question leaves the period open, the
+answer uses the most recent matching period and lists that choice in `assumptions`.
+Requests for personal data, requests to change data and off-topic questions are refused
+with `400` and one of `RESTRICTED_DATA`, `WRITE_NOT_ALLOWED` or `OFF_TOPIC`.
 
 ```bash
 curl -s http://127.0.0.1:8000/api/v1/query -H 'Content-Type: application/json' \
