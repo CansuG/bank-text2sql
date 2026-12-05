@@ -15,10 +15,26 @@ retrieves the relevant schema documentation, generates SQL with an LLM, validate
 
 ## Status
 
-- [ ] Phase 1 – Foundation: synthetic data, schema docs, read-only execution, basic text-to-SQL
-- [ ] Phase 2 – Smart pipeline: understanding step, clarification, time parser, semantic layer
+- [ ] Phase 1 – Foundation (partially done)
+  - [x] Synthetic data generator with validation
+  - [x] Read-only execution (read-only URI, `query_only`, SQLite authorizer, timeout, row cap)
+  - [x] Basic text-to-SQL path: `POST /api/v1/query` with SQL AST validation; the LLM sits
+        behind an interface and no provider client is wired in yet, so the endpoint returns
+        `503 LLM_NOT_CONFIGURED`
+  - [ ] Schema docs (moved to Phase 2, with the semantic layer)
+- [ ] Phase 2 – Smart pipeline: LLM provider client, understanding step, clarification,
+      time parser, semantic layer and schema docs
 - [ ] Phase 3 – Schema RAG and evaluation
 - [ ] Phase 4 – Productionization: Docker, tests, CI
+  - Starlette warns that `httpx` is deprecated for its test client in favor of `httpx2`;
+    migrate the test dependency.
+
+## Known limitations
+
+- Recursive CTEs (`WITH RECURSIVE`) are rejected. The SQLite authorizer allows only
+  SELECT, column reads and function calls, and a recursive CTE needs the `SQLITE_RECURSIVE`
+  action. This is deliberate: unbounded recursion is a cheap way to burn CPU. Plain
+  (non-recursive) CTEs work.
 
 ## Getting started
 

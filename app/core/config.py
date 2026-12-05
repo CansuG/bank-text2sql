@@ -1,0 +1,30 @@
+"""Application settings, read from environment variables and an optional .env file.
+
+See .env.example for the full list. Secrets such as LLM_API_KEY are never hardcoded.
+"""
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    llm_provider: str = "anthropic"
+    llm_model: str = ""
+    llm_api_key: SecretStr = SecretStr("")
+
+    bank_db_path: Path = Path("data/generated/bank.db")
+    audit_db_path: Path = Path("data/generated/audit.db")
+
+    log_level: str = "INFO"
+    sql_timeout_seconds: float = Field(default=5.0, gt=0)
+    sql_max_rows: int = Field(default=1000, gt=0)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
