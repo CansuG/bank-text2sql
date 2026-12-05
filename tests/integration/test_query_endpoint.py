@@ -9,7 +9,9 @@ from fastapi.testclient import TestClient
 
 from app.api.v1.query import get_sql_generator
 from app.core.config import Settings, get_settings
+from app.core.exceptions import LLMUnavailableError
 from app.db.connection import PII_COLUMNS
+from app.llm.base import SQLDraft
 from app.main import app
 from scripts.generate_data import GeneratorConfig, build_database
 from tests.fakes import FakeSQLGenerator
@@ -146,7 +148,33 @@ def test_missing_database_returns_unavailable_without_leaking_path(
     assert str(tmp_path) not in response.text
 
 
-def test_without_llm_client_endpoint_reports_not_configured(client: TestClient) -> None:
+def test_without_api_key_endpoint_reports_not_configured(client: TestClient) -> None:
+    # Settings built without .env, so a developer's real key can never reach this test.
+    test_settings = Settings(_env_file=None, llm_provider="gemini", llm_model="m", llm_api_key="")
+    app.dependency_overrides[get_settings] = lambda: test_settings
+
     response = client.post(URL, json={"question": "Kaç müşteri var?"})
+
     assert response.status_code == 503
     assert response.json()["error_code"] == "LLM_NOT_CONFIGURED"
+
+
+class UnreachableLLM:
+    def generate(self, question: str, schema_context: str) -> SQLDraft:
+        raise LLMUnavailableError("Gemini request failed: ConnectError: secret internal detail")
+
+
+def test_unreachable_llm_returns_bad_gateway_without_leaking_details(
+    client: TestClient, db_path: Path
+) -> None:
+    app.dependency_overrides[get_sql_generator] = UnreachableLLM
+    app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, bank_db_path=db_path)
+
+    response = client.post(URL, json={"question": "Kaç müşteri var?"})
+
+    assert response.status_code == 502
+    assert response.json() == {
+        "error_code": "LLM_UNAVAILABLE",
+        "message": "Dil modeli servisine şu anda ulaşılamıyor. Lütfen daha sonra tekrar deneyin.",
+    }
+    assert "secret internal detail" not in response.text

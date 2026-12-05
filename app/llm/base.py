@@ -1,7 +1,7 @@
 """The boundary between the pipeline and any LLM provider.
 
 The pipeline depends only on the SQLGenerator protocol, so tests can swap in a fake
-and a real provider client (Phase 2) can be added without touching pipeline code.
+and provider clients (see app/llm/factory.py) are added without touching pipeline code.
 Whatever a provider returns is parsed into SQLDraft before anyone uses it.
 """
 

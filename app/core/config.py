@@ -13,9 +13,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    llm_provider: str = "anthropic"
+    llm_provider: str = "gemini"
     llm_model: str = ""
     llm_api_key: SecretStr = SecretStr("")
+    llm_timeout_seconds: float = Field(default=30.0, gt=0)
 
     bank_db_path: Path = Path("data/generated/bank.db")
     audit_db_path: Path = Path("data/generated/audit.db")

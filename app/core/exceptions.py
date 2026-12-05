@@ -60,3 +60,11 @@ class LLMNotConfiguredError(AppError):
     status_code = 503
     error_code = "LLM_NOT_CONFIGURED"
     user_message = "Dil modeli bağlantısı yapılandırılmamış."
+
+
+class LLMUnavailableError(AppError):
+    """The LLM provider could not be reached or rejected the request (network, quota, auth)."""
+
+    status_code = 502
+    error_code = "LLM_UNAVAILABLE"
+    user_message = "Dil modeli servisine şu anda ulaşılamıyor. Lütfen daha sonra tekrar deneyin."

@@ -16,10 +16,14 @@ Out of scope, by design:
 - **One database.** Queries run against a single SQLite file (`BANK_DB_PATH`). There is
   no cross-database access, and `ATTACH` is blocked.
 
-Current state: no LLM provider client is wired in yet. The API's default generator
-dependency raises `LLMNotConfiguredError`, so `POST /api/v1/query` returns
-`503 LLM_NOT_CONFIGURED` until the client is added (Planned, Phase 2). The rest of the
-path runs end to end in the tests, which use a fake generator.
+Current state: one LLM provider, Gemini, is implemented. `LLM_PROVIDER`, `LLM_MODEL` and
+`LLM_API_KEY` in `.env` select and configure it; while any of them is missing or unknown,
+`POST /api/v1/query` returns `503 LLM_NOT_CONFIGURED`. The tests run the whole path with a
+fake generator and a stubbed Gemini client, so they need no network and no API key.
+
+What leaves the process: for each question, the question text and the PII-free schema
+context are sent to the configured provider. No rows, no query results and no PII columns
+are sent.
 
 ## 2. Components
 
@@ -32,6 +36,8 @@ path runs end to end in the tests, which use a fake generator.
 | SQL validator | `app/pipeline/steps/sql_validator.py` | `validate_sql`: checks the sqlglot AST and returns SQL regenerated from that AST. |
 | Read-only connection | `app/db/connection.py` | `open_readonly`, `execute_readonly_query`, `QueryResult`, the authorizer (`_authorizer`), error mapping (`_classify`) and `PII_COLUMNS`. |
 | LLM interface | `app/llm/base.py` | `SQLGenerator` (Protocol), `SQLDraft` (Pydantic model), `parse_sql_draft`, `render_text_to_sql_prompt`. |
+| Provider selection | `app/llm/factory.py` | `build_sql_generator`: picks the implementation registered for `LLM_PROVIDER` and checks that `LLM_API_KEY` and `LLM_MODEL` are set. |
+| Gemini provider | `app/llm/gemini.py` | `GeminiSQLGenerator` (Google Gen AI SDK, `models.generate_content`). Asks for JSON matching `SQLDraft`'s JSON schema, parses the answer with `parse_sql_draft`, and maps SDK and network errors to `LLMUnavailableError`. `build_gemini_generator` caches one client per configuration. |
 | Prompt template | `app/llm/prompts/text_to_sql.md` | Provider-agnostic prompt with `$schema` and `$question` placeholders. |
 | Schema context | `app/llm/schema_context.py` | `build_schema_context` / `load_schema_context`: the schema text the LLM sees, derived from `app/db/schema.sql` with PII columns removed. |
 | Pipeline | `app/pipeline/text_to_sql.py` | `run_text_to_sql`: draft, then validate, then execute. Returns `TextToSQLResult`. |
@@ -47,8 +53,9 @@ Error classes (`app/core/exceptions.py`):
 | `QueryExecutionError` | 500 | `QUERY_FAILED` | Any other SQLite error, for example a syntax error. |
 | `QueryTimeoutError` | 504 | `QUERY_TIMEOUT` | The query runs past `SQL_TIMEOUT_SECONDS`. |
 | `DatabaseUnavailableError` | 503 | `DATABASE_UNAVAILABLE` | The database file is missing, is not a file, or cannot be opened. |
-| `LLMOutputError` | 502 | `LLM_INVALID_OUTPUT` | `parse_sql_draft` rejects a provider's raw output. Not reachable until a provider client exists. |
-| `LLMNotConfiguredError` | 503 | `LLM_NOT_CONFIGURED` | No provider client is configured. This is the current default. |
+| `LLMOutputError` | 502 | `LLM_INVALID_OUTPUT` | The provider returned no text, or `parse_sql_draft` rejects its output. |
+| `LLMUnavailableError` | 502 | `LLM_UNAVAILABLE` | The provider call failed: an API error (for example quota, invalid key, overload) or a network error or timeout (`LLM_TIMEOUT_SECONDS`). |
+| `LLMNotConfiguredError` | 503 | `LLM_NOT_CONFIGURED` | `LLM_PROVIDER` is unknown, or `LLM_API_KEY` or `LLM_MODEL` is empty. |
 
 ## 3. Request flow
 
@@ -56,12 +63,13 @@ Error classes (`app/core/exceptions.py`):
    `QueryRequest`. The question is whitespace-stripped and must be 1–500 characters;
    unknown fields are rejected. A failure returns FastAPI's default `422` response.
 2. **Dependencies** (`app/api/v1/query.py`, `app/core/config.py`). `get_sql_generator`
-   provides the `SQLGenerator`; today it raises `LLMNotConfiguredError`. `get_settings`
-   provides `Settings`.
+   provides the `SQLGenerator` through `build_sql_generator` (`app/llm/factory.py`), or
+   raises `LLMNotConfiguredError`. `get_settings` provides `Settings`.
 3. **Schema context** (`app/pipeline/text_to_sql.py` → `app/llm/schema_context.py`).
    `run_text_to_sql` loads the PII-free schema text (built once, then cached).
-4. **Draft** (`app/llm/base.py`). `generator.generate(question, schema_context)` returns a
-   `SQLDraft`. The SQL inside it is untrusted at this point.
+4. **Draft** (`app/llm/base.py`, `app/llm/gemini.py`). `generator.generate(question,
+   schema_context)` fills the prompt template, calls the provider and parses its JSON
+   answer into a `SQLDraft`. The SQL inside it is untrusted at this point.
 5. **Validate** (`app/pipeline/steps/sql_validator.py`). `validate_sql` parses the draft,
    enforces the rules in section 4 and returns normalized SQL without comments.
 6. **Execute** (`app/db/connection.py`). `execute_readonly_query` opens a fresh read-only
@@ -111,10 +119,11 @@ each reject writes on their own; neither depends on the other.
 2. **LLM output validation.**
    - *Blocks:* malformed provider output: invalid JSON, a missing or empty `sql`, extra
      fields. `SQLDraft` uses `extra="forbid"`.
-   - *Where:* `SQLDraft` and `parse_sql_draft` in `app/llm/base.py`. The pipeline does not
-     call `parse_sql_draft` yet; the Phase 2 provider client will.
+   - *Where:* `SQLDraft` and `parse_sql_draft` in `app/llm/base.py`, called by every
+     provider implementation (`GeminiSQLGenerator`).
    - *Tests:* `test_valid_llm_json_is_parsed`, `test_invalid_llm_output_is_rejected`
-     (`tests/unit/test_llm_base.py`).
+     (`tests/unit/test_llm_base.py`); `test_invalid_answer_is_an_output_error`,
+     `test_empty_answer_is_an_output_error` (`tests/unit/test_gemini_generator.py`).
 3. **AST validation, before execution.**
    - *Blocks:* parse failures, empty input and multiple statements. Also any root that is
      not a query, and any write, DDL, PRAGMA, ATTACH/DETACH, transaction, unparsed command
@@ -199,6 +208,13 @@ each reject writes on their own; neither depends on the other.
 - **The LLM is behind an interface.** The pipeline depends only on the `SQLGenerator`
   protocol. Tests therefore run the full path with `FakeSQLGenerator`, with no network and
   no API key, and a provider can be added or swapped without touching pipeline code.
+- **Gemini uses `generate_content`, not the Interactions API.** The SDK recommends
+  Interactions for new code, but its error classes live only in private modules and its
+  parameters are untyped. `generate_content` has public, documented errors
+  (`google.genai.errors.APIError`), a typed config, and stores no conversation on the
+  server. Switching later only touches `app/llm/gemini.py`. Temperature is left at the
+  model default, as Google recommends for Gemini 3 models; the JSON schema and the SQL
+  validator keep the output in shape.
 - **`WITH RECURSIVE` is rejected.** The authorizer does not allow the `SQLITE_RECURSIVE`
   action, because unbounded recursion is a cheap way to burn CPU. Plain CTEs are allowed.
 
@@ -212,6 +228,7 @@ each reject writes on their own; neither depends on the other.
   - Read-only execution with all safety layers above.
   - SQL AST validator.
   - LLM interface with a fake generator.
+  - Gemini provider and provider selection (`LLM_PROVIDER`), the first item of Phase 2.
   - Text-to-SQL pipeline and `POST /api/v1/query`.
   - Error hierarchy and handler.
   - Unit and integration tests.
@@ -219,11 +236,10 @@ each reject writes on their own; neither depends on the other.
 
 **Planned (Phase 2): Smart pipeline**, in this order:
 
-1. **Selectable LLM providers.** Each provider gets one `SQLGenerator` implementation that
-   uses `render_text_to_sql_prompt` and `parse_sql_draft`. `get_sql_generator` picks the
-   implementation from `LLM_PROVIDER`, and the API key comes from `.env`. The pipeline, the
-   validator and the safety layers stay unchanged. Gemini comes first; Anthropic, OpenAI and
-   others follow behind the same interface. Each provider SDK is a new dependency.
+1. **Selectable LLM providers.** Gemini is done. Anthropic, OpenAI and others follow behind
+   the same interface: one `SQLGenerator` implementation per provider, registered in
+   `app/llm/factory.py`. The pipeline, the validator and the safety layers stay unchanged.
+   Each provider SDK is a new dependency.
 2. **Semantic layer and schema docs** (`semantic_layer/tables/`). Per-table descriptions,
    Turkish business terms and synonyms, example questions and usage rules, added to the
    schema context. This improves accuracy without retrieval, and it is the material that
@@ -250,8 +266,9 @@ each reject writes on their own; neither depends on the other.
    While the schema stays small (6 tables today), sending the full schema remains the
    default; retrieval is switched on only when the evaluation set shows a gain.
 
-**Planned (Phase 4):** Docker, CI and productionization. This includes migrating the test
-client from `httpx` to `httpx2` to remove the Starlette deprecation warning.
+**Planned (Phase 4):** Docker, CI and productionization. `google-genai` already installs
+`httpx2`, which the Starlette test client now uses, so the old `httpx` dev dependency can be
+dropped.
 
 ## 7. Known limitations
 

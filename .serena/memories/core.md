@@ -4,12 +4,14 @@ NL (Turkish) -> SQL over a synthetic SQLite banking DB, FastAPI. LLM only drafts
 
 ## Source map
 - `app/main.py` — FastAPI app, includes routers, `AppError` -> JSON handler (`ErrorResponse{error_code, message}`).
-- `app/api/v1/query.py` — `POST /api/v1/query`; deps `get_sql_generator` (raises `LLMNotConfiguredError` until a provider client exists) and `get_settings`.
+- `app/api/v1/query.py` — `POST /api/v1/query`; deps `get_sql_generator` (calls `build_sql_generator`) and `get_settings`.
 - `app/pipeline/text_to_sql.py` — `run_text_to_sql`: generate -> `validate_sql` -> `execute_readonly_query`.
 - `app/pipeline/steps/sql_validator.py` — sqlglot AST checks; returns SQL regenerated from the AST (comments stripped). Execute that, never raw LLM text.
 - `app/db/connection.py` — read-only execution layers + `PII_COLUMNS` (single source of truth for PII).
 - `app/db/schema.sql` — schema (DDL + conventions comments); also the source for the LLM schema context.
 - `app/llm/base.py` — `SQLGenerator` Protocol, `SQLDraft` (Pydantic), `parse_sql_draft`, `render_text_to_sql_prompt` (string.Template `$schema`/`$question`).
+- `app/llm/factory.py` — `build_sql_generator(settings)`: `_BUILDERS` registry keyed by `LLM_PROVIDER`; empty key/model or unknown provider -> `LLMNotConfiguredError`. New provider = new module + one registry entry.
+- `app/llm/gemini.py` — `GeminiSQLGenerator` (google-genai `models.generate_content`, JSON schema from `SQLDraft`); `errors.APIError`/`httpx2.HTTPError` -> `LLMUnavailableError`; empty text -> `LLMOutputError`. `build_gemini_generator` is `lru_cache`d.
 - `app/llm/schema_context.py` — schema text for the LLM with PII columns and constraints mentioning them removed.
 - `app/llm/prompts/text_to_sql.md` — prompt template.
 - `app/core/config.py` — `Settings` (pydantic-settings, `.env`), cached `get_settings`.

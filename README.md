@@ -11,13 +11,12 @@ How it works, the safety layers and the key design decisions: [docs/architecture
 ## Status
 
 - [ ] Phase 1 – Foundation (partially done): data generator, read-only execution, SQL validator
-      and `POST /api/v1/query` are done. No LLM provider client is wired in yet, so the
-      endpoint returns `503 LLM_NOT_CONFIGURED`. Schema docs moved to Phase 2.
-- [ ] Phase 2 – Smart pipeline: selectable LLM providers (Gemini first, then Anthropic,
-      OpenAI and others), semantic layer and schema docs, time parser, guardrail and
-      intent check, clarification, audit logging
+      and `POST /api/v1/query` are done. Schema docs moved to Phase 2.
+- [ ] Phase 2 – Smart pipeline: selectable LLM providers (Gemini done; Anthropic, OpenAI and
+      others next), semantic layer and schema docs, time parser, guardrail and intent
+      check, clarification, audit logging
 - [ ] Phase 3 – Evaluation set, then schema RAG measured against it
-- [ ] Phase 4 – Productionization: Docker, CI, `httpx` → `httpx2` test client migration
+- [ ] Phase 4 – Productionization: Docker, CI, drop the unused `httpx` dev dependency
 
 Details: [Status and roadmap](docs/architecture.md#6-status-and-roadmap).
 
@@ -37,7 +36,7 @@ Requires [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync                        # install the exact locked environment
-cp .env.example .env           # then fill in your API key
+cp .env.example .env           # then set LLM_MODEL and LLM_API_KEY (see below)
 
 # synthetic database (~1 min, written to data/generated/bank.db)
 uv run python -m scripts.generate_data
@@ -51,3 +50,18 @@ uv run uvicorn app.main:app --reload --reload-dir app
 ```
 
 API docs: http://127.0.0.1:8000/docs
+
+### LLM provider
+
+Supported today: Gemini. In `.env` set `LLM_PROVIDER=gemini`, a specific model id in
+`LLM_MODEL` (pick one in [Google AI Studio](https://aistudio.google.com/)) and the key from
+AI Studio in `LLM_API_KEY`. `.env` is gitignored; never commit it. Without these values the
+endpoint answers `503 LLM_NOT_CONFIGURED`.
+
+Each question and the schema (without PII columns) are sent to the provider. Query results
+are not.
+
+```bash
+curl -s http://127.0.0.1:8000/api/v1/query -H 'Content-Type: application/json' \
+  -d '{"question": "Müşteri tipine göre kaç müşteri var?"}'
+```

@@ -3,8 +3,8 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends
 
 from app.core.config import Settings, get_settings
-from app.core.exceptions import LLMNotConfiguredError
 from app.llm.base import SQLGenerator
+from app.llm.factory import build_sql_generator
 from app.pipeline.text_to_sql import run_text_to_sql
 from app.schemas.query import ErrorResponse, QueryRequest, QueryResponse
 
@@ -15,9 +15,9 @@ ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
 }
 
 
-def get_sql_generator() -> SQLGenerator:
-    """Provider client goes here in Phase 2. Tests override this dependency."""
-    raise LLMNotConfiguredError("No LLM provider client is implemented yet")
+def get_sql_generator(settings: Annotated[Settings, Depends(get_settings)]) -> SQLGenerator:
+    """The configured provider's client (LLM_PROVIDER). Tests override this dependency."""
+    return build_sql_generator(settings)
 
 
 # Plain `def`: FastAPI runs it in a worker thread, so blocking SQLite calls are fine.
