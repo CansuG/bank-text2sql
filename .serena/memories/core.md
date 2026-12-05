@@ -1,0 +1,36 @@
+# bank-text2sql — core
+
+NL (Turkish) -> SQL over a synthetic SQLite banking DB, FastAPI. LLM only drafts SQL; safety, validation, execution are deterministic code.
+
+## Source map
+- `app/main.py` — FastAPI app, includes routers, `AppError` -> JSON handler (`ErrorResponse{error_code, message}`).
+- `app/api/v1/query.py` — `POST /api/v1/query`; deps `get_sql_generator` (raises `LLMNotConfiguredError` until a provider client exists) and `get_settings`.
+- `app/pipeline/text_to_sql.py` — `run_text_to_sql`: generate -> `validate_sql` -> `execute_readonly_query`.
+- `app/pipeline/steps/sql_validator.py` — sqlglot AST checks; returns SQL regenerated from the AST (comments stripped). Execute that, never raw LLM text.
+- `app/db/connection.py` — read-only execution layers + `PII_COLUMNS` (single source of truth for PII).
+- `app/db/schema.sql` — schema (DDL + conventions comments); also the source for the LLM schema context.
+- `app/llm/base.py` — `SQLGenerator` Protocol, `SQLDraft` (Pydantic), `parse_sql_draft`, `render_text_to_sql_prompt` (string.Template `$schema`/`$question`).
+- `app/llm/schema_context.py` — schema text for the LLM with PII columns and constraints mentioning them removed.
+- `app/llm/prompts/text_to_sql.md` — prompt template.
+- `app/core/config.py` — `Settings` (pydantic-settings, `.env`), cached `get_settings`.
+- `app/core/exceptions.py` — `AppError` hierarchy.
+- `app/schemas/query.py` — request/response models.
+- `scripts/generate_data.py` — reproducible synthetic data generator + post-generation validation.
+- `tests/fakes.py` — `FakeSQLGenerator`; test-only, never imported by app code.
+- `semantic_layer/tables/`, `app/retrieval/`, `evals/` — placeholders for later phases.
+
+## Invariants
+- Defense in depth; each layer must reject writes on its own: AST validator (pre-exec) and SQLite authorizer (exec time). Don't weaken one because the other exists.
+- Read-only connection: `mode=ro` URI, `PRAGMA query_only` (set before authorizer, which bans PRAGMA), authorizer whitelist (SELECT/READ/FUNCTION only; PII column reads denied), progress-handler timeout, row cap.
+- `WITH RECURSIVE` is deliberately rejected (authorizer lacks SQLITE_RECURSIVE); documented in README "Known limitations".
+- PII (`customers.full_name`, `national_id`, `tax_no`) never reaches the LLM prompt nor responses; add new PII only to `PII_COLUMNS`.
+- All data is synthetic; never add real customer data.
+- Every LLM output is validated (Pydantic, then SQL AST) before use.
+- No hardcoded secrets; config via `.env` (template `.env.example`).
+- No new project dependencies without asking the user. Serena stays out of pyproject.
+
+## Further memories
+- Stack and versions: `mem:tech_stack`
+- Run/dev/data-generation commands and Darwin specifics: `mem:suggested_commands`
+- Code style, error-handling and testing patterns: `mem:conventions`
+- Checks required before reporting a task done, and the user's approval workflow: `mem:task_completion`
