@@ -3,4 +3,4 @@
 - Runtime deps: fastapi, uvicorn[standard], pydantic-settings, sqlglot (30.x), structlog, numpy, faker.
 - Dev group: pytest, mypy (pydantic plugin), ruff, httpx (Starlette TestClient; deprecation warning -> migrate to httpx2 in Phase 4).
 - DB: SQLite via stdlib `sqlite3`. Dates stored as ISO TEXT, money REAL in TRY.
-- No LLM provider SDK installed yet (provider client planned for Phase 2; adding a dependency needs user approval).
+- No LLM provider SDK installed yet. Phase 2 plan: selectable providers (Anthropic, OpenAI, Gemini, ...), one `SQLGenerator` implementation each, chosen by `LLM_PROVIDER`; each SDK is a new dependency and needs user approval.

@@ -219,8 +219,11 @@ each reject writes on their own; neither depends on the other.
 
 **Planned (Phase 2): Smart pipeline**
 
-- A real LLM provider client behind `SQLGenerator`, using `render_text_to_sql_prompt` and
-  `parse_sql_draft`.
+- Selectable LLM providers (for example Anthropic, OpenAI and Gemini). Each provider gets one
+  `SQLGenerator` implementation that uses `render_text_to_sql_prompt` and `parse_sql_draft`.
+  `get_sql_generator` picks the implementation from `LLM_PROVIDER`, and the API key comes from
+  `.env`. The pipeline, the validator and the safety layers stay unchanged. Each provider SDK
+  is a new dependency.
 - A rule-based guardrail and an intent check before generation.
 - A semantic layer and schema docs (`semantic_layer/tables/`).
 - Clarifying questions for ambiguous requests.
