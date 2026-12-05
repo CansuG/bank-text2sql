@@ -17,7 +17,7 @@ NL (Turkish) -> SQL over a synthetic SQLite banking DB, FastAPI. LLM only drafts
 - `app/schemas/query.py` — request/response models.
 - `scripts/generate_data.py` — reproducible synthetic data generator + post-generation validation.
 - `tests/fakes.py` — `FakeSQLGenerator`; test-only, never imported by app code.
-- `semantic_layer/tables/`, `app/retrieval/`, `evals/` — placeholders for later phases.
+- `semantic_layer/tables/`, `app/retrieval/`, `evals/` — placeholders for later phases. Phase order and the RAG approach (semantic layer in Phase 2; eval set, then hybrid retrieval in Phase 3): `docs/architecture.md` section 6.
 - `docs/architecture.md` — architecture doc; names files, functions, classes and test functions directly (no line numbers). Must match code: update it in the same commit when components, request flow, safety layers, error classes/codes or roadmap change. Planned work is marked "Planned (Phase N)". README stays short and links to it; README owns "Known limitations".
 
 ## Invariants

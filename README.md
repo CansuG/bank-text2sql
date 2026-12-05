@@ -13,10 +13,10 @@ How it works, the safety layers and the key design decisions: [docs/architecture
 - [ ] Phase 1 – Foundation (partially done): data generator, read-only execution, SQL validator
       and `POST /api/v1/query` are done. No LLM provider client is wired in yet, so the
       endpoint returns `503 LLM_NOT_CONFIGURED`. Schema docs moved to Phase 2.
-- [ ] Phase 2 – Smart pipeline: selectable LLM providers (e.g. Anthropic, OpenAI, Gemini),
-      guardrail and intent check, semantic layer
-      and schema docs, clarification, time parser, audit logging
-- [ ] Phase 3 – Schema RAG and evaluation
+- [ ] Phase 2 – Smart pipeline: selectable LLM providers (Gemini first, then Anthropic,
+      OpenAI and others), semantic layer and schema docs, time parser, guardrail and
+      intent check, clarification, audit logging
+- [ ] Phase 3 – Evaluation set, then schema RAG measured against it
 - [ ] Phase 4 – Productionization: Docker, CI, `httpx` → `httpx2` test client migration
 
 Details: [Status and roadmap](docs/architecture.md#6-status-and-roadmap).

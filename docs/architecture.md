@@ -217,21 +217,38 @@ each reject writes on their own; neither depends on the other.
   - Unit and integration tests.
 - Moved to Phase 2: schema docs.
 
-**Planned (Phase 2): Smart pipeline**
+**Planned (Phase 2): Smart pipeline**, in this order:
 
-- Selectable LLM providers (for example Anthropic, OpenAI and Gemini). Each provider gets one
-  `SQLGenerator` implementation that uses `render_text_to_sql_prompt` and `parse_sql_draft`.
-  `get_sql_generator` picks the implementation from `LLM_PROVIDER`, and the API key comes from
-  `.env`. The pipeline, the validator and the safety layers stay unchanged. Each provider SDK
-  is a new dependency.
-- A rule-based guardrail and an intent check before generation.
-- A semantic layer and schema docs (`semantic_layer/tables/`).
-- Clarifying questions for ambiguous requests.
-- A deterministic time-expression parser.
-- Audit logging (`AUDIT_DB_PATH` exists in config but is unused).
-- structlog configuration (structlog is used with its defaults today).
+1. **Selectable LLM providers.** Each provider gets one `SQLGenerator` implementation that
+   uses `render_text_to_sql_prompt` and `parse_sql_draft`. `get_sql_generator` picks the
+   implementation from `LLM_PROVIDER`, and the API key comes from `.env`. The pipeline, the
+   validator and the safety layers stay unchanged. Gemini comes first; Anthropic, OpenAI and
+   others follow behind the same interface. Each provider SDK is a new dependency.
+2. **Semantic layer and schema docs** (`semantic_layer/tables/`). Per-table descriptions,
+   Turkish business terms and synonyms, example questions and usage rules, added to the
+   schema context. This improves accuracy without retrieval, and it is the material that
+   Phase 3 retrieval searches.
+3. **Deterministic time-expression parser.** Expressions such as "geçen ay", "Eylül" or
+   "son 3 ay" become exact date ranges in code; the LLM does not compute dates.
+4. **Rule-based guardrail and intent check.** Off-topic questions, write intents and
+   requests for PII are rejected before the LLM is called.
+5. **Clarifying questions.** Ambiguous questions (which period? which segment?) get a
+   question back instead of SQL.
+6. **Audit logging and structlog configuration.** Each question, the generated SQL and the
+   outcome are recorded in `AUDIT_DB_PATH` (in config but unused today). structlog runs
+   with its defaults today. Exceptions that are not `AppError` are also mapped to the JSON
+   error format (see Known limitations).
 
-**Planned (Phase 3):** schema RAG and an evaluation set.
+**Planned (Phase 3): Evaluation, then schema RAG**
+
+1. **Evaluation set first.** Questions with the expected tables and the expected result, so
+   that every later change is measured.
+2. **Schema RAG.** The semantic-layer docs are indexed. For each question, hybrid retrieval
+   (keyword match plus embedding similarity) selects the relevant tables, and foreign keys
+   add the tables needed for joins. Only those tables' PII-free schema goes to the LLM,
+   replacing the full schema from `load_schema_context()`. The safety layers do not change.
+   While the schema stays small (6 tables today), sending the full schema remains the
+   default; retrieval is switched on only when the evaluation set shows a gain.
 
 **Planned (Phase 4):** Docker, CI and productionization. This includes migrating the test
 client from `httpx` to `httpx2` to remove the Starlette deprecation warning.
