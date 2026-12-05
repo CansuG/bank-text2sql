@@ -1,0 +1,238 @@
+# Architecture
+
+This document describes the system as it exists in the code today. Work that is not
+implemented yet is marked **Planned**.
+
+## 1. Purpose and scope
+
+`bank-text2sql` answers natural-language questions (mainly Turkish) about a synthetic
+banking database. An LLM drafts one SQL query per question. Deterministic code then
+validates the query, runs it on a read-only SQLite connection and returns the rows.
+
+Out of scope, by design:
+
+- **No writes.** Every layer rejects anything other than a read-only query.
+- **No real data.** The database is produced by a seeded synthetic data generator.
+- **One database.** Queries run against a single SQLite file (`BANK_DB_PATH`). There is
+  no cross-database access, and `ATTACH` is blocked.
+
+Current state: no LLM provider client is wired in yet. The API's default generator
+dependency raises `LLMNotConfiguredError`, so `POST /api/v1/query` returns
+`503 LLM_NOT_CONFIGURED` until the client is added (Planned, Phase 2). The rest of the
+path runs end to end in the tests, which use a fake generator.
+
+## 2. Components
+
+| Component | File(s) | Responsibility |
+|---|---|---|
+| API layer | `app/main.py`, `app/api/v1/query.py` | FastAPI app, `POST /api/v1/query` (`query`), `GET /health`, and the `AppError` handler (`handle_app_error`). Dependencies `get_sql_generator` and `get_settings` can be overridden in tests. |
+| Request/response models | `app/schemas/query.py` | `QueryRequest`, `QueryResponse`, `ErrorResponse`. |
+| Config | `app/core/config.py` | `Settings` (pydantic-settings, reads environment and `.env`; template in `.env.example`); `get_settings` is cached. The API key is a `SecretStr` and has no default value. |
+| Error hierarchy | `app/core/exceptions.py` | `AppError` and subclasses. Each class carries an HTTP status, an `error_code` and a Turkish `user_message`. The `detail` text is for logs only. |
+| SQL validator | `app/pipeline/steps/sql_validator.py` | `validate_sql`: checks the sqlglot AST and returns SQL regenerated from that AST. |
+| Read-only connection | `app/db/connection.py` | `open_readonly`, `execute_readonly_query`, `QueryResult`, the authorizer (`_authorizer`), error mapping (`_classify`) and `PII_COLUMNS`. |
+| LLM interface | `app/llm/base.py` | `SQLGenerator` (Protocol), `SQLDraft` (Pydantic model), `parse_sql_draft`, `render_text_to_sql_prompt`. |
+| Prompt template | `app/llm/prompts/text_to_sql.md` | Provider-agnostic prompt with `$schema` and `$question` placeholders. |
+| Schema context | `app/llm/schema_context.py` | `build_schema_context` / `load_schema_context`: the schema text the LLM sees, derived from `app/db/schema.sql` with PII columns removed. |
+| Pipeline | `app/pipeline/text_to_sql.py` | `run_text_to_sql`: draft, then validate, then execute. Returns `TextToSQLResult`. |
+| Database schema | `app/db/schema.sql` | Tables, CHECK constraints and indexes for the synthetic bank. |
+| Synthetic data generator | `scripts/generate_data.py` | `build_database` and `GeneratorConfig` (seeded, reproducible), plus a post-generation `validate` step. The CLI writes to `data/generated/bank.db` by default; this folder is gitignored. |
+| Test double | `tests/fakes.py` | `FakeSQLGenerator`: returns a fixed SQL string and records its calls. Application code never imports it. |
+
+Error classes (`app/core/exceptions.py`):
+
+| Class | Status | `error_code` | Raised when |
+|---|---|---|---|
+| `QueryNotAllowedError` | 400 | `QUERY_NOT_ALLOWED` | The validator or authorizer rejects the query. |
+| `QueryExecutionError` | 500 | `QUERY_FAILED` | Any other SQLite error, for example a syntax error. |
+| `QueryTimeoutError` | 504 | `QUERY_TIMEOUT` | The query runs past `SQL_TIMEOUT_SECONDS`. |
+| `DatabaseUnavailableError` | 503 | `DATABASE_UNAVAILABLE` | The database file is missing, is not a file, or cannot be opened. |
+| `LLMOutputError` | 502 | `LLM_INVALID_OUTPUT` | `parse_sql_draft` rejects a provider's raw output. Not reachable until a provider client exists. |
+| `LLMNotConfiguredError` | 503 | `LLM_NOT_CONFIGURED` | No provider client is configured. This is the current default. |
+
+## 3. Request flow
+
+1. **Request validation** (`app/schemas/query.py`). FastAPI parses the body into
+   `QueryRequest`. The question is whitespace-stripped and must be 1–500 characters;
+   unknown fields are rejected. A failure returns FastAPI's default `422` response.
+2. **Dependencies** (`app/api/v1/query.py`, `app/core/config.py`). `get_sql_generator`
+   provides the `SQLGenerator`; today it raises `LLMNotConfiguredError`. `get_settings`
+   provides `Settings`.
+3. **Schema context** (`app/pipeline/text_to_sql.py` → `app/llm/schema_context.py`).
+   `run_text_to_sql` loads the PII-free schema text (built once, then cached).
+4. **Draft** (`app/llm/base.py`). `generator.generate(question, schema_context)` returns a
+   `SQLDraft`. The SQL inside it is untrusted at this point.
+5. **Validate** (`app/pipeline/steps/sql_validator.py`). `validate_sql` parses the draft,
+   enforces the rules in section 4 and returns normalized SQL without comments.
+6. **Execute** (`app/db/connection.py`). `execute_readonly_query` opens a fresh read-only
+   connection, runs the validated SQL with a timeout and a row cap, then closes the
+   connection.
+7. **Respond** (`app/api/v1/query.py`, `app/main.py`). `query` builds a `QueryResponse`
+   with the question, the executed SQL, the columns, the rows, `row_count`, `truncated`
+   and `elapsed_ms`. If any step raises an `AppError`, `handle_app_error` logs the
+   `detail` and returns an `ErrorResponse` (`error_code`, `message`) with the error's
+   status code.
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant API as API (query)
+    participant P as Pipeline (run_text_to_sql)
+    participant L as SQLGenerator
+    participant V as validate_sql
+    participant DB as execute_readonly_query
+    participant H as handle_app_error
+
+    C->>API: POST /api/v1/query {question}
+    API->>API: QueryRequest validation (422 on failure)
+    API->>P: question, generator, settings
+    P->>P: load_schema_context (PII removed)
+    P->>L: generate(question, schema_context)
+    L-->>P: SQLDraft
+    P->>V: draft.sql
+    V-->>P: normalized SELECT
+    P->>DB: SQL, timeout, max_rows
+    DB-->>P: QueryResult
+    P-->>API: TextToSQLResult
+    API-->>C: 200 QueryResponse
+    Note over P,H: Any AppError from these steps
+    H-->>C: ErrorResponse {error_code, message}
+```
+
+## 4. Safety layers
+
+The layers are listed in the order a request meets them. The validator and the authorizer
+each reject writes on their own; neither depends on the other.
+
+1. **Request validation.**
+   - *Blocks:* empty or over-long questions and unexpected fields.
+   - *Where:* `QueryRequest` in `app/schemas/query.py`.
+   - *Tests:* `test_invalid_request_is_rejected` (`tests/integration/test_query_endpoint.py`).
+2. **LLM output validation.**
+   - *Blocks:* malformed provider output: invalid JSON, a missing or empty `sql`, extra
+     fields. `SQLDraft` uses `extra="forbid"`.
+   - *Where:* `SQLDraft` and `parse_sql_draft` in `app/llm/base.py`. The pipeline does not
+     call `parse_sql_draft` yet; the Phase 2 provider client will.
+   - *Tests:* `test_valid_llm_json_is_parsed`, `test_invalid_llm_output_is_rejected`
+     (`tests/unit/test_llm_base.py`).
+3. **AST validation, before execution.**
+   - *Blocks:* parse failures, empty input and multiple statements. Also any root that is
+     not a query, and any write, DDL, PRAGMA, ATTACH/DETACH, transaction, unparsed command
+     or `SELECT ... INTO` anywhere in the tree, including DML hidden in a CTE.
+   - *Where:* `validate_sql` and `FORBIDDEN_NODES` in `app/pipeline/steps/sql_validator.py`.
+     The returned SQL is regenerated from the validated AST with comments removed. The
+     database therefore runs exactly what was checked, not the raw LLM text.
+   - *Tests:* `tests/unit/test_sql_validator.py` (all tests). End to end:
+     `test_llm_generated_delete_is_rejected_and_data_is_intact` and
+     `test_llm_generated_writes_are_rejected` (`tests/integration/test_query_endpoint.py`).
+4. **Read-only file mode.**
+   - *Blocks:* writes at the file level.
+   - *Where:* `open_readonly` in `app/db/connection.py`, which opens the database through a
+     `mode=ro` URI.
+   - *Tests:* covered together with layers 5 and 6 by `test_writes_and_escapes_are_rejected`
+     and `test_database_is_unchanged_after_attempted_write`
+     (`tests/integration/test_readonly_connection.py`). No test isolates this layer.
+5. **`query_only` pragma.**
+   - *Blocks:* writes on the connection.
+   - *Where:* `open_readonly`. The pragma is set before the authorizer is installed,
+     because the authorizer bans PRAGMA.
+   - *Tests:* same as layer 4. No test isolates this layer.
+6. **SQLite authorizer.**
+   - *Blocks:* every action except SELECT, column reads and function calls. This includes
+     INSERT/UPDATE/DELETE, DDL, PRAGMA (so `query_only` cannot be switched off), ATTACH
+     and recursive CTEs.
+   - *Where:* `_authorizer` and `ALLOWED_ACTIONS` in `app/db/connection.py`. Denials are
+     mapped to `QueryNotAllowedError` by `_classify`.
+   - *Tests:* `test_writes_and_escapes_are_rejected`
+     (`tests/integration/test_readonly_connection.py`). Multiple statements that reach the
+     connection are also refused by Python's `sqlite3` driver ("one statement at a time");
+     see `test_multiple_statements_are_rejected` in the same file.
+7. **PII column exclusion.**
+   - *Blocks:* row-level access to `customers.full_name`, `customers.national_id` and
+     `customers.tax_no`. This is enforced twice: the LLM never sees these columns, and the
+     authorizer denies reads of them, including `SELECT *` and their use in `WHERE`.
+   - *Where:* `PII_COLUMNS` in `app/db/connection.py` is the single source;
+     `build_schema_context` (`app/llm/schema_context.py`) and `_authorizer` both use it.
+   - *Tests:* `test_pii_columns_are_rejected`, `test_non_pii_customer_columns_are_allowed`
+     (`tests/integration/test_readonly_connection.py`);
+     `test_schema_context_lists_tables_but_hides_pii_columns` (`tests/unit/test_llm_base.py`);
+     `test_llm_generated_pii_query_is_rejected_without_leaking_details` (endpoint).
+8. **Row limit.**
+   - *Blocks:* result sets large enough to exhaust memory. At most `SQL_MAX_ROWS` rows
+     (default 1000) are fetched, and `truncated` is set when more exist.
+   - *Where:* `execute_readonly_query`.
+   - *Tests:* `test_result_is_capped_at_max_rows`
+     (`tests/integration/test_readonly_connection.py`).
+9. **Timeout.**
+   - *Blocks:* runaway queries. A progress handler checks a wall-clock deadline
+     (`SQL_TIMEOUT_SECONDS`, default 5) and interrupts the query, which is then mapped to
+     `QueryTimeoutError`.
+   - *Where:* `execute_readonly_query`.
+   - *Tests:* `test_runaway_query_times_out` (`tests/integration/test_readonly_connection.py`),
+     `test_runaway_query_returns_timeout` (`tests/integration/test_query_endpoint.py`).
+10. **Error sanitization.**
+    - *Blocks:* leaking SQLite messages, file paths or other internals to the user.
+      `AppError.detail` is logged with structlog; the response carries only `error_code`
+      and the Turkish `user_message`.
+    - *Where:* `handle_app_error` in `app/main.py`, and the `AppError` classes in
+      `app/core/exceptions.py`.
+    - *Tests:* `test_llm_generated_pii_query_is_rejected_without_leaking_details`,
+      `test_missing_database_returns_unavailable_without_leaking_path`
+      (`tests/integration/test_query_endpoint.py`).
+    - Errors that are not an `AppError` are not covered; see Known limitations.
+
+## 5. Key decisions
+
+- **The LLM only drafts SQL.** Language understanding is where an LLM helps. Deciding
+  whether a query is safe to run is not, so the LLM's output is treated as untrusted input
+  and every later step is plain code.
+- **Validation is deterministic.** An AST check gives the same answer for the same input
+  and can be unit-tested exhaustively. A prompt instruction such as "only write SELECT" is
+  a request, not a guarantee.
+- **Execute the validated AST, not the raw text.** Regenerating the SQL from the AST that
+  passed validation removes comments and closes the gap between what sqlglot parsed and
+  what SQLite runs.
+- **Read-only mode plus authorizer.** `mode=ro` and `query_only` stop writes regardless of
+  how a statement is phrased. The authorizer adds an allow-list that also stops
+  non-write escapes (PRAGMA, ATTACH) and enforces column-level PII rules. Together with the
+  validator, each layer covers gaps the others leave.
+- **The LLM is behind an interface.** The pipeline depends only on the `SQLGenerator`
+  protocol. Tests therefore run the full path with `FakeSQLGenerator`, with no network and
+  no API key, and a provider can be added or swapped without touching pipeline code.
+- **`WITH RECURSIVE` is rejected.** The authorizer does not allow the `SQLITE_RECURSIVE`
+  action, because unbounded recursion is a cheap way to burn CPU. Plain CTEs are allowed.
+
+## 6. Status and roadmap
+
+**Phase 1: Foundation (partially done)**
+
+- Done:
+  - Banking schema with constraint tests.
+  - Reproducible synthetic data generator with validation.
+  - Read-only execution with all safety layers above.
+  - SQL AST validator.
+  - LLM interface with a fake generator.
+  - Text-to-SQL pipeline and `POST /api/v1/query`.
+  - Error hierarchy and handler.
+  - Unit and integration tests.
+- Moved to Phase 2: schema docs.
+
+**Planned (Phase 2): Smart pipeline**
+
+- A real LLM provider client behind `SQLGenerator`, using `render_text_to_sql_prompt` and
+  `parse_sql_draft`.
+- A rule-based guardrail and an intent check before generation.
+- A semantic layer and schema docs (`semantic_layer/tables/`).
+- Clarifying questions for ambiguous requests.
+- A deterministic time-expression parser.
+- Audit logging (`AUDIT_DB_PATH` exists in config but is unused).
+- structlog configuration (structlog is used with its defaults today).
+
+**Planned (Phase 3):** schema RAG and an evaluation set.
+
+**Planned (Phase 4):** Docker, CI and productionization. This includes migrating the test
+client from `httpx` to `httpx2` to remove the Starlette deprecation warning.
+
+## 7. Known limitations
+
+See [Known limitations in the README](../README.md#known-limitations).

@@ -3,31 +3,22 @@
 A natural-language-to-SQL assistant over a synthetic banking database, built with FastAPI and SQLite.
 
 Users ask questions in Turkish (e.g. *"Tüzel müşterilerin Eylül ayı ortalama kredi kullanım miktarı nedir?"*).
-The system classifies intent, asks a clarifying question when the request is ambiguous, extracts the time range,
-retrieves the relevant schema documentation, generates SQL with an LLM, validates it, and runs it on a read-only connection.
+An LLM drafts the SQL; deterministic code validates it and runs it on a read-only connection.
+All data in this repository is synthetic.
 
-## Design principles
-
-- The LLM understands language and drafts SQL; safety checks, date handling, validation and execution are deterministic code.
-- Every LLM output is validated (Pydantic models, SQL AST checks).
-- Defense in depth: rule-based guardrail, intent check, AST validation, read-only connection, SQLite authorizer.
-- All data in this repository is synthetic.
+How it works, the safety layers and the key design decisions: [docs/architecture.md](docs/architecture.md).
 
 ## Status
 
-- [ ] Phase 1 – Foundation (partially done)
-  - [x] Synthetic data generator with validation
-  - [x] Read-only execution (read-only URI, `query_only`, SQLite authorizer, timeout, row cap)
-  - [x] Basic text-to-SQL path: `POST /api/v1/query` with SQL AST validation; the LLM sits
-        behind an interface and no provider client is wired in yet, so the endpoint returns
-        `503 LLM_NOT_CONFIGURED`
-  - [ ] Schema docs (moved to Phase 2, with the semantic layer)
-- [ ] Phase 2 – Smart pipeline: LLM provider client, understanding step, clarification,
-      time parser, semantic layer and schema docs
+- [ ] Phase 1 – Foundation (partially done): data generator, read-only execution, SQL validator
+      and `POST /api/v1/query` are done. No LLM provider client is wired in yet, so the
+      endpoint returns `503 LLM_NOT_CONFIGURED`. Schema docs moved to Phase 2.
+- [ ] Phase 2 – Smart pipeline: LLM provider client, guardrail and intent check, semantic layer
+      and schema docs, clarification, time parser, audit logging
 - [ ] Phase 3 – Schema RAG and evaluation
-- [ ] Phase 4 – Productionization: Docker, tests, CI
-  - Starlette warns that `httpx` is deprecated for its test client in favor of `httpx2`;
-    migrate the test dependency.
+- [ ] Phase 4 – Productionization: Docker, CI, `httpx` → `httpx2` test client migration
+
+Details: [Status and roadmap](docs/architecture.md#6-status-and-roadmap).
 
 ## Known limitations
 
@@ -35,6 +26,9 @@ retrieves the relevant schema documentation, generates SQL with an LLM, validate
   SELECT, column reads and function calls, and a recursive CTE needs the `SQLITE_RECURSIVE`
   action. This is deliberate: unbounded recursion is a cheap way to burn CPU. Plain
   (non-recursive) CTEs work.
+- Unhandled errors: only `AppError` subclasses are turned into the JSON error format.
+  Any other exception returns a plain-text `500 Internal Server Error` (no internals leak).
+  No test covers this path yet.
 
 ## Getting started
 
