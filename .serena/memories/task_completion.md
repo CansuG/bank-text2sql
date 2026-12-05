@@ -15,4 +15,5 @@ Memory upkeep (same commit as the code change). Symbol info is live from the LSP
 - new security rule, limitation or invariant -> invariants in `mem:core`
 - new command/script or changed flags -> `mem:suggested_commands`
 - new code/test pattern -> `mem:conventions`
+- change to components, request flow, safety layers, error codes or roadmap -> also `docs/architecture.md` (see `mem:core`)
 Helpers, tests, bug fixes inside existing modules: no memory change. Run `serena memories check` after edits.

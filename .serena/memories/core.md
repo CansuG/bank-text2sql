@@ -18,6 +18,7 @@ NL (Turkish) -> SQL over a synthetic SQLite banking DB, FastAPI. LLM only drafts
 - `scripts/generate_data.py` — reproducible synthetic data generator + post-generation validation.
 - `tests/fakes.py` — `FakeSQLGenerator`; test-only, never imported by app code.
 - `semantic_layer/tables/`, `app/retrieval/`, `evals/` — placeholders for later phases.
+- `docs/architecture.md` — architecture doc; names files, functions, classes and test functions directly (no line numbers). Must match code: update it in the same commit when components, request flow, safety layers, error classes/codes or roadmap change. Planned work is marked "Planned (Phase N)". README stays short and links to it; README owns "Known limitations".
 
 ## Invariants
 - Defense in depth; each layer must reject writes on its own: AST validator (pre-exec) and SQLite authorizer (exec time). Don't weaken one because the other exists.
