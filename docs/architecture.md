@@ -287,6 +287,43 @@ each reject writes on their own; neither depends on the other.
 `httpx2`, which the Starlette test client now uses, so the old `httpx` dev dependency can be
 dropped.
 
+### MCP interface (Planned, Phase 4)
+
+The existing text-to-SQL pipeline will also be exposed through the Model Context Protocol,
+as one read-only MCP tool: `ask_bank_data(question)`. The REST endpoint
+`POST /api/v1/query` stays unchanged. Only the entry point differs.
+
+| Aspect | REST (today) | MCP (planned) |
+|---|---|---|
+| Entry point | `POST /api/v1/query` (`query` in `app/api/v1/query.py`) | The `ask_bank_data(question)` tool |
+| Request/response models | `QueryRequest`, `QueryResponse`, `ErrorResponse` (`app/schemas/query.py`) | Tool input schema (`question`) and a tool result carrying the same fields as `QueryResponse` |
+| Error handling | `AppError` → HTTP status and `ErrorResponse` (`handle_app_error`) | `AppError` → a tool error whose text is the same Turkish `user_message`; `detail` is still logged only |
+| Transport | HTTP (FastAPI, uvicorn) | Decided in Phase 4 |
+| Shared | Request validation rules, `run_text_to_sql`, the SQL-generating LLM interface (`SQLGenerator`, provider selection, prompt, refusals), `validate_sql`, the read-only connection and authorizer, PII filtering, row cap and timeout | ← same |
+
+**Two LLMs in MCP mode.** The MCP client's own LLM decides whether and when to call
+`ask_bank_data`, and with which question. Our pipeline then calls our own
+SQL-generating LLM (`LLM_PROVIDER`), exactly as in REST mode. Consequences:
+
+- *Cost:* each answered question costs at least one call to the client's LLM plus one call
+  to our provider, and the client's LLM may call the tool several times for one user
+  request.
+- *Privacy:* the question reaches two model providers: the client's, and ours (with
+  today's date, the data period and the PII-free schema, as in REST mode).
+
+**Result data leaves the service in MCP mode.** In REST mode, query results go only to the
+caller and never to an LLM. In MCP mode, the tool result, including the result table, is
+returned to the client's LLM, so it reaches that LLM's provider. The row limit
+(`SQL_MAX_ROWS`) and PII filtering (schema context and authorizer) apply exactly as in
+REST mode, so no PII column can be part of that table.
+
+**No raw SQL from the client.** No MCP tool accepts SQL from the client. SQL is generated
+only by our own pipeline, so our prompt, refusal rules and stated assumptions always apply,
+in addition to the validator and the read-only layers.
+
+**Open for Phase 4:** the transport (for example stdio or HTTP) and the client setup are
+decided in Phase 4.
+
 ## 7. Known limitations
 
 See [Known limitations in the README](../README.md#known-limitations).

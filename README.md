@@ -16,7 +16,11 @@ How it works, the safety layers and the key design decisions: [docs/architecture
       others next), refusals and stated assumptions (done), semantic layer and schema docs,
       time parser, rule-based guardrail, audit logging
 - [ ] Phase 3 – Evaluation set, then schema RAG measured against it
-- [ ] Phase 4 – Productionization: Docker, CI, drop the unused `httpx` dev dependency
+- [ ] Phase 4 – Productionization: Docker, CI, drop the unused `httpx` dev dependency.
+      MCP interface: expose the existing text-to-SQL pipeline as one read-only MCP tool,
+      `ask_bank_data(question)`. Existing REST endpoint stays unchanged. Only the entry
+      point differs; validation, read-only connection, authorizer, PII filtering and the
+      SQL-generating LLM interface are shared.
 
 Details: [Status and roadmap](docs/architecture.md#6-status-and-roadmap).
 
