@@ -9,7 +9,7 @@ NL (Turkish) -> SQL over a synthetic SQLite banking DB, FastAPI. LLM only drafts
 - `app/pipeline/steps/sql_validator.py` — sqlglot AST checks; returns SQL regenerated from the AST (comments stripped). Execute that, never raw LLM text.
 - `app/db/connection.py` — read-only execution layers + `PII_COLUMNS` (single source of truth for PII).
 - `app/db/schema.sql` — schema (DDL + conventions comments); also the source for the LLM schema context.
-- `app/llm/base.py` — `SQLGenerator` Protocol (`generate(question, PromptContext)`), `SQLDraft` (`decision` answer|refuse; answer: `sql`+`assumptions`; refuse: `refusal_reason` restricted_data|write_request|off_topic; consistency enforced by a model validator), `PromptContext` (schema, today, data_start, data_end), `parse_sql_draft`, `render_text_to_sql_prompt` (string.Template `$schema`/`$today`/`$data_start`/`$data_end`/`$question`; no other `$` allowed in the template).
+- `app/llm/base.py` — `SQLGenerator` Protocol (`generate(question, PromptContext)`), `SQLDraft` (`decision` answer|refuse; answer: `sql`+`assumptions`; refuse: `refusal_reason` restricted_data|write_request|off_topic; consistency enforced by a model validator), `PromptContext` (schema, semantic, today, data_start, data_end), `parse_sql_draft`, `render_text_to_sql_prompt` (string.Template `$schema`/`$semantic`/`$today`/`$data_start`/`$data_end`/`$question`; no other `$` allowed in the template).
 - `app/llm/factory.py` — `build_sql_generator(settings)`: `_BUILDERS` registry keyed by `LLM_PROVIDER`; empty key/model or unknown provider -> `LLMNotConfiguredError`. New provider = new module + one registry entry.
 - `app/llm/gemini.py` — `GeminiSQLGenerator` (google-genai `models.generate_content`, JSON schema from `SQLDraft`); `errors.APIError`/`httpx2.HTTPError` -> `LLMUnavailableError`; empty text -> `LLMOutputError`. `build_gemini_generator` is `lru_cache`d.
 - `app/llm/schema_context.py` — schema text for the LLM with PII columns and constraints mentioning them removed.
@@ -19,7 +19,8 @@ NL (Turkish) -> SQL over a synthetic SQLite banking DB, FastAPI. LLM only drafts
 - `app/schemas/query.py` — request/response models.
 - `scripts/generate_data.py` — reproducible synthetic data generator + post-generation validation.
 - `tests/fakes.py` — `FakeSQLGenerator`; test-only, never imported by app code.
-- `semantic_layer/tables/`, `app/retrieval/`, `evals/` — placeholders for later phases. Phase order and the RAG approach (semantic layer in Phase 2; eval set, then hybrid retrieval in Phase 3): `docs/architecture.md` section 6.
+- `semantic_layer/tables/<table>.toml` + `app/llm/semantic_layer.py` — per-table business docs (terms, value meanings, rules, example SQL) rendered into the prompt as `$semantic`. Loaded with stdlib `tomllib`, checked against `schema.sql` (unknown table/column, values outside CHECK lists, PII mentions, missing table doc -> `SemanticLayerError`); example SQL is run by an integration test. Filter by `product_code`; product codes must match `scripts/generate_data.PRODUCTS`.
+- `app/retrieval/`, `evals/` — placeholders for later phases. Phase order and the RAG approach (semantic layer done in Phase 2; eval set, then hybrid retrieval in Phase 3): `docs/architecture.md` section 6.
 - `docs/architecture.md` — architecture doc; names files, functions, classes and test functions directly (no line numbers). Must match code: update it in the same commit when components, request flow, safety layers, error classes/codes or roadmap change. Planned work is marked "Planned (Phase N)". README stays short and links to it; README owns "Known limitations".
 
 ## Invariants

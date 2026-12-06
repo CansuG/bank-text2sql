@@ -57,6 +57,7 @@ class PromptContext:
     """Everything besides the question that the prompt needs."""
 
     schema: str  # PII-free schema text
+    semantic: str  # semantic-layer notes: business terms, value meanings, rules, examples
     today: date
     data_start: date  # first and last day covered by the data
     data_end: date
@@ -71,6 +72,7 @@ def render_text_to_sql_prompt(question: str, context: PromptContext) -> str:
     template = Template(PROMPT_PATH.read_text(encoding="utf-8"))
     return template.substitute(
         schema=context.schema,
+        semantic=context.semantic,
         today=context.today.isoformat(),
         data_start=context.data_start.isoformat(),
         data_end=context.data_end.isoformat(),

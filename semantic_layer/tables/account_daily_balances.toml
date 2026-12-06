@@ -1,0 +1,36 @@
+table = "account_daily_balances"
+description = "End-of-day balance snapshot of deposit accounts, one row per account per day. The source for every balance question."
+synonyms = ["bakiye", "gün sonu bakiyesi", "ortalama bakiye", "mevduat hacmi", "toplam mevduat"]
+rules = [
+    "Use this table, not transactions, for balance and average balance questions.",
+    "Balances are snapshots: never add up one account's balances across days. Total deposits at a point in time is SUM(balance) on a single balance_date, for example the last day of the period.",
+    "Average balance over a period is AVG(balance) over the rows in that period.",
+    "'Güncel bakiye' or 'son bakiye' means the latest balance_date in the data: (SELECT MAX(balance_date) FROM account_daily_balances).",
+]
+
+[columns.balance_date]
+description = "Snapshot date."
+
+[columns.balance]
+description = "End-of-day balance in TRY, never negative."
+
+[[examples]]
+question = "En son gün itibarıyla toplam mevduat bakiyesi ne kadar?"
+sql = """
+SELECT balance_date, ROUND(SUM(balance), 2) AS toplam_bakiye
+FROM account_daily_balances
+WHERE balance_date = (SELECT MAX(balance_date) FROM account_daily_balances)
+GROUP BY balance_date
+"""
+
+[[examples]]
+question = "2025 Ocak ayında segmentlere göre ortalama günlük bakiye"
+sql = """
+SELECT c.segment, ROUND(AVG(b.balance), 2) AS ortalama_bakiye
+FROM account_daily_balances AS b
+JOIN accounts AS a ON a.account_id = b.account_id
+JOIN customers AS c ON c.customer_id = a.customer_id
+WHERE b.balance_date >= '2025-01-01' AND b.balance_date < '2025-02-01'
+GROUP BY c.segment
+ORDER BY ortalama_bakiye DESC
+"""

@@ -1,0 +1,57 @@
+table = "loans"
+description = "Loan contracts (krediler), one row per disbursed loan. Loans are linked to customers and products, not to deposit accounts."
+synonyms = ["kredi", "kullandırılan kredi", "kredi kullandırımı", "kredi portföyü"]
+rules = [
+    "Kredi hacmi or kullandırım tutarı is SUM(principal_amount); filter disbursement_date for a period.",
+    "Loan type comes from products.product_code (LN-PERSONAL, LN-AUTO, LN-MORTGAGE, LN-SME, LN-COMMERCIAL).",
+    "Takipteki kredi oranı (NPL ratio) is the share of DEFAULTED loans. Compute it by count unless the question mentions amount, and state the choice in assumptions.",
+    "There is no repayment or remaining-balance data. For 'kalan borç' use principal_amount and state that in assumptions.",
+]
+
+[columns.principal_amount]
+description = "Disbursed principal in TRY (kredi tutarı, anapara)."
+
+[columns.interest_rate]
+description = "Annual interest rate in percent (yıllık faiz oranı); 45.5 means 45.5%."
+
+[columns.term_months]
+description = "Term in months (vade)."
+
+[columns.disbursement_date]
+description = "Date the loan was paid out (kullandırım tarihi)."
+
+[columns.status]
+values = { ACTIVE = "aktif, devam eden kredi", CLOSED = "kapanmış, ödenmiş kredi", DEFAULTED = "takipteki, temerrüde düşmüş, sorunlu kredi", CANCELLED = "iptal edilmiş kredi" }
+
+[[examples]]
+question = "Kredi türlerine göre ortalama faiz oranı"
+sql = """
+SELECT p.product_name, ROUND(AVG(l.interest_rate), 2) AS ortalama_faiz_orani
+FROM loans AS l
+JOIN products AS p ON p.product_id = l.product_id
+GROUP BY p.product_name
+ORDER BY ortalama_faiz_orani DESC
+"""
+
+[[examples]]
+question = "2024 yılında kullandırılan konut kredisi toplam tutarı"
+sql = """
+SELECT ROUND(SUM(l.principal_amount), 2) AS toplam_tutar
+FROM loans AS l
+JOIN products AS p ON p.product_id = l.product_id
+WHERE p.product_code = 'LN-MORTGAGE'
+  AND l.disbursement_date >= '2024-01-01' AND l.disbursement_date < '2025-01-01'
+"""
+
+[[examples]]
+question = "Segmentlere göre takipteki kredi oranı"
+sql = """
+SELECT c.segment,
+       COUNT(*) AS kredi_sayisi,
+       SUM(l.status = 'DEFAULTED') AS takipteki_kredi_sayisi,
+       ROUND(100.0 * SUM(l.status = 'DEFAULTED') / COUNT(*), 2) AS takipteki_oran_yuzde
+FROM loans AS l
+JOIN customers AS c ON c.customer_id = l.customer_id
+GROUP BY c.segment
+ORDER BY takipteki_oran_yuzde DESC
+"""

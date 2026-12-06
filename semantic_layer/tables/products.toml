@@ -1,0 +1,26 @@
+table = "products"
+description = "Product catalog of deposit (mevduat) and loan (kredi) products. Join it to accounts or loans to filter or group by product."
+synonyms = ["ürün", "ürün tipi", "kredi türü", "hesap türü"]
+rules = [
+    "Filter by product_code, not product_name; product_name is a Turkish display label.",
+    "Vadesiz (demand) deposit codes start with 'DEP-DEMAND-', vadeli (time) deposit codes with 'DEP-TIME-'.",
+]
+
+[columns.product_code]
+description = "Stable product code."
+values = { "DEP-DEMAND-IND" = "Vadesiz Mevduat - Bireysel", "DEP-TIME-IND" = "Vadeli Mevduat - Bireysel", "DEP-DEMAND-CORP" = "Vadesiz Mevduat - Tüzel", "DEP-TIME-CORP" = "Vadeli Mevduat - Tüzel", "LN-PERSONAL" = "İhtiyaç Kredisi", "LN-AUTO" = "Taşıt Kredisi (otomobil, araç kredisi)", "LN-MORTGAGE" = "Konut Kredisi (mortgage, ev kredisi)", "LN-SME" = "KOBİ Kredisi", "LN-COMMERCIAL" = "Ticari Kredi" }
+
+[columns.product_family]
+values = { DEPOSIT = "mevduat", LOAN = "kredi" }
+
+[columns.customer_type]
+description = "Customer type the product is sold to."
+values = { INDIVIDUAL = "bireysel", CORPORATE = "kurumsal, tüzel", ALL = "her iki müşteri tipi" }
+
+[[examples]]
+question = "Kaç farklı kredi ürünü var?"
+sql = """
+SELECT COUNT(*) AS urun_sayisi
+FROM products
+WHERE product_family = 'LOAN'
+"""

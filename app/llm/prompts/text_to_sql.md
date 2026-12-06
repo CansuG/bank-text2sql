@@ -40,6 +40,12 @@ Schema:
 $schema
 ```
 
+Business notes per table: what each table holds, Turkish business terms, the meaning of
+coded values, usage rules and example questions with SQL. Follow these rules; the examples
+show the expected style and joins.
+
+$semantic
+
 Answer with JSON only, no prose and no code fences, in one of these shapes:
 {"decision": "answer", "sql": "<the query>", "explanation": "<sentence>", "assumptions": ["<sentence>"]}
 {"decision": "refuse", "refusal_reason": "restricted_data | write_request | off_topic", "explanation": "<sentence>"}

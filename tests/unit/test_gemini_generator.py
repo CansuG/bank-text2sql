@@ -17,7 +17,9 @@ from app.llm.gemini import GeminiSQLGenerator, build_gemini_generator
 MODEL = "gemini-test-model"
 SCHEMA = "CREATE TABLE customers (customer_id INTEGER PRIMARY KEY, city TEXT);"
 CONTEXT = PromptContext(
-    schema=SCHEMA, today=date(2026, 12, 5), data_start=date(2023, 1, 2), data_end=date(2026, 9, 30)
+    schema=SCHEMA,
+    semantic="### customers\nOne row per customer.",
+    today=date(2026, 12, 5), data_start=date(2023, 1, 2), data_end=date(2026, 9, 30)
 )
 
 

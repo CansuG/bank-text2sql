@@ -35,11 +35,12 @@ are sent.
 | Error hierarchy | `app/core/exceptions.py` | `AppError` and subclasses. Each class carries an HTTP status, an `error_code` and a Turkish `user_message`. The `detail` text is for logs only. |
 | SQL validator | `app/pipeline/steps/sql_validator.py` | `validate_sql`: checks the sqlglot AST and returns SQL regenerated from that AST. |
 | Read-only connection | `app/db/connection.py` | `open_readonly`, `execute_readonly_query`, `QueryResult`, the authorizer (`_authorizer`), error mapping (`_classify`) and `PII_COLUMNS`. |
-| LLM interface | `app/llm/base.py` | `SQLGenerator` (Protocol), `SQLDraft` (Pydantic model: `decision` is `answer` with `sql` and `assumptions`, or `refuse` with a `refusal_reason`), `PromptContext` (schema, today, data period), `parse_sql_draft`, `render_text_to_sql_prompt`. |
+| LLM interface | `app/llm/base.py` | `SQLGenerator` (Protocol), `SQLDraft` (Pydantic model: `decision` is `answer` with `sql` and `assumptions`, or `refuse` with a `refusal_reason`), `PromptContext` (schema, semantic-layer notes, today, data period), `parse_sql_draft`, `render_text_to_sql_prompt`. |
 | Provider selection | `app/llm/factory.py` | `build_sql_generator`: picks the implementation registered for `LLM_PROVIDER` and checks that `LLM_API_KEY` and `LLM_MODEL` are set. |
 | Gemini provider | `app/llm/gemini.py` | `GeminiSQLGenerator` (Google Gen AI SDK, `models.generate_content`). Asks for JSON matching `SQLDraft`'s JSON schema, parses the answer with `parse_sql_draft`, and maps SDK and network errors to `LLMUnavailableError`. `build_gemini_generator` caches one client per configuration. |
-| Prompt template | `app/llm/prompts/text_to_sql.md` | Provider-agnostic prompt with `$schema`, `$today`, `$data_start`, `$data_end` and `$question` placeholders. Holds the refusal rules, the rule for open time expressions (most recent matching period, gaps in the data named in the assumptions) and the output rules (Turkish explanation, column aliases). |
+| Prompt template | `app/llm/prompts/text_to_sql.md` | Provider-agnostic prompt with `$schema`, `$semantic`, `$today`, `$data_start`, `$data_end` and `$question` placeholders. Holds the refusal rules, the rule for open time expressions (most recent matching period, gaps in the data named in the assumptions) and the output rules (Turkish explanation, column aliases). |
 | Schema context | `app/llm/schema_context.py` | `build_schema_context` / `load_schema_context`: the schema text the LLM sees, derived from `app/db/schema.sql` with PII columns removed. |
+| Semantic layer | `semantic_layer/tables/<table>.toml`, `app/llm/semantic_layer.py` | One TOML file per table (read with the standard-library `tomllib`): description, Turkish business terms, column notes, the Turkish meaning of coded values, usage rules and example questions with SQL. `load_semantic_layer` parses each file into `TableDoc` and checks it against `app/db/schema.sql`, raising `SemanticLayerError` (see section 4, item 7); every schema table needs a doc. `render_semantic_context` turns the docs into prompt text; `load_semantic_context` caches it. |
 | Pipeline | `app/pipeline/text_to_sql.py` | `run_text_to_sql`: build the prompt context, draft, turn a refusal into its error (`REFUSAL_ERRORS`), then validate and execute. Returns `TextToSQLResult`. `load_data_period` reads the first and last balance date (cached per file and modification time). |
 | Database schema | `app/db/schema.sql` | Tables, CHECK constraints and indexes for the synthetic bank. |
 | Synthetic data generator | `scripts/generate_data.py` | `build_database` and `GeneratorConfig` (seeded, reproducible), plus a post-generation `validate` step. The CLI writes to `data/generated/bank.db` by default; this folder is gitignored. |
@@ -72,9 +73,10 @@ safety layers in section 4 still block unsafe SQL.
 2. **Dependencies** (`app/api/v1/query.py`, `app/core/config.py`). `get_sql_generator`
    provides the `SQLGenerator` through `build_sql_generator` (`app/llm/factory.py`), or
    raises `LLMNotConfiguredError`. `get_settings` provides `Settings`.
-3. **Prompt context** (`app/pipeline/text_to_sql.py` → `app/llm/schema_context.py`).
-   `run_text_to_sql` builds a `PromptContext`: the PII-free schema text (built once, then
-   cached), today's date, and the period the data covers (`load_data_period`).
+3. **Prompt context** (`app/pipeline/text_to_sql.py` → `app/llm/schema_context.py`,
+   `app/llm/semantic_layer.py`). `run_text_to_sql` builds a `PromptContext`: the PII-free
+   schema text and the semantic-layer notes (each built once, then cached), today's date,
+   and the period the data covers (`load_data_period`).
 4. **Draft** (`app/llm/base.py`, `app/llm/gemini.py`). `generator.generate(question,
    context)` fills the prompt template, calls the provider and parses its JSON answer into
    a `SQLDraft`. If the draft is a refusal, the pipeline raises the matching
@@ -106,7 +108,7 @@ sequenceDiagram
     C->>API: POST /api/v1/query {question}
     API->>API: QueryRequest validation (422 on failure)
     API->>P: question, generator, settings
-    P->>P: PromptContext (PII-free schema, today, data period)
+    P->>P: PromptContext (PII-free schema, semantic notes, today, data period)
     P->>L: generate(question, context)
     L-->>P: SQLDraft (answer or refuse)
     Note over P: refuse → 400 RESTRICTED_DATA / WRITE_NOT_ALLOWED / OFF_TOPIC
@@ -176,9 +178,14 @@ each reject writes on their own; neither depends on the other.
      authorizer denies reads of them, including `SELECT *` and their use in `WHERE`.
    - *Where:* `PII_COLUMNS` in `app/db/connection.py` is the single source;
      `build_schema_context` (`app/llm/schema_context.py`) and `_authorizer` both use it.
+     The semantic layer (`check_table_doc` in `app/llm/semantic_layer.py`) also uses it:
+     a doc that documents a PII column or names one in any text or example SQL is
+     rejected, so these column names cannot reach the prompt through the docs.
    - *Tests:* `test_pii_columns_are_rejected`, `test_non_pii_customer_columns_are_allowed`
      (`tests/integration/test_readonly_connection.py`);
      `test_schema_context_lists_tables_but_hides_pii_columns` (`tests/unit/test_llm_base.py`);
+     `test_invalid_doc_is_rejected` and `test_repo_semantic_context_never_names_pii_columns`
+     (`tests/unit/test_semantic_layer.py`);
      `test_llm_generated_pii_query_is_rejected_without_leaking_details` (endpoint).
 8. **Row limit.**
    - *Blocks:* result sets large enough to exhaust memory. At most `SQL_MAX_ROWS` rows
@@ -243,13 +250,15 @@ each reject writes on their own; neither depends on the other.
   - SQL AST validator.
   - LLM interface with a fake generator.
   - Gemini provider and provider selection (`LLM_PROVIDER`), the first item of Phase 2.
+  - Semantic layer and schema docs (`semantic_layer/tables/`), Phase 2 item 2. Every
+    example SQL is checked by `test_example_sql_is_valid_and_runs`
+    (`tests/integration/test_semantic_layer_examples.py`).
   - Single-message behaviour: the LLM refuses restricted-data, write and off-topic
     questions with a clear message, and states the assumptions it made (for example the
     period it chose for an open time expression).
   - Text-to-SQL pipeline and `POST /api/v1/query`.
   - Error hierarchy and handler.
   - Unit and integration tests.
-- Moved to Phase 2: schema docs.
 
 **Planned (Phase 2): Smart pipeline**, in this order:
 
@@ -257,7 +266,7 @@ each reject writes on their own; neither depends on the other.
    the same interface: one `SQLGenerator` implementation per provider, registered in
    `app/llm/factory.py`. The pipeline, the validator and the safety layers stay unchanged.
    Each provider SDK is a new dependency.
-2. **Semantic layer and schema docs** (`semantic_layer/tables/`). Per-table descriptions,
+2. **Semantic layer and schema docs** (`semantic_layer/tables/`). Done. Per-table descriptions,
    Turkish business terms and synonyms, example questions and usage rules, added to the
    schema context. This improves accuracy without retrieval, and it is the material that
    Phase 3 retrieval searches.

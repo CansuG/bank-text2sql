@@ -2,7 +2,7 @@
 Run and report all three after every change:
 - `uv run pytest`
 - `uv run ruff check .`
-- `uv run mypy app`
+- `uv run mypy app tests`
 
 Working agreement with the user:
 - Explain planned changes (what, which file, why) in Turkish and wait for approval before editing.

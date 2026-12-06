@@ -1,0 +1,42 @@
+table = "transactions"
+description = "Transactions on deposit accounts (hesap hareketleri). Amounts are always positive; the direction comes from txn_type."
+synonyms = ["işlem", "hesap hareketi", "para yatırma", "para çekme", "havale", "EFT", "ödeme"]
+rules = [
+    "Inflows (giriş) are DEPOSIT and TRANSFER_IN; outflows (çıkış) are WITHDRAWAL, TRANSFER_OUT and PAYMENT. Net flow is inflows minus outflows.",
+    "'Havale', 'EFT' or 'transfer' without a direction means both TRANSFER_IN and TRANSFER_OUT; state that in assumptions.",
+    "Filter a period with txn_ts >= 'first day' AND txn_ts < 'day after the last day'. Never compare txn_ts <= 'YYYY-MM-DD': it misses the last day's transactions.",
+    "Reach the customer through accounts: transactions.account_id = accounts.account_id, then accounts.customer_id.",
+    "Use account_daily_balances, not transactions, for balances.",
+]
+
+[columns.txn_ts]
+description = "Timestamp 'YYYY-MM-DD HH:MM:SS'."
+
+[columns.txn_type]
+values = { DEPOSIT = "para yatırma", WITHDRAWAL = "para çekme", TRANSFER_IN = "gelen havale/EFT", TRANSFER_OUT = "giden havale/EFT", PAYMENT = "ödeme (fatura vb.)" }
+
+[columns.channel]
+values = { BRANCH = "şube", MOBILE = "mobil bankacılık", INTERNET = "internet bankacılığı", ATM = "ATM" }
+
+[columns.amount]
+description = "Positive amount in TRY."
+
+[[examples]]
+question = "2025 Mart ayında kanallara göre işlem sayısı ve tutarı"
+sql = """
+SELECT channel, COUNT(*) AS islem_sayisi, ROUND(SUM(amount), 2) AS toplam_tutar
+FROM transactions
+WHERE txn_ts >= '2025-03-01' AND txn_ts < '2025-04-01'
+GROUP BY channel
+ORDER BY islem_sayisi DESC
+"""
+
+[[examples]]
+question = "Aylara göre net para akışı"
+sql = """
+SELECT strftime('%Y-%m', txn_ts) AS ay,
+       ROUND(SUM(CASE WHEN txn_type IN ('DEPOSIT', 'TRANSFER_IN') THEN amount ELSE -amount END), 2) AS net_akis
+FROM transactions
+GROUP BY ay
+ORDER BY ay
+"""

@@ -1,0 +1,37 @@
+table = "accounts"
+description = "Deposit accounts (mevduat hesapları) only; loans are in the loans table. A customer can have several accounts."
+synonyms = ["hesap", "mevduat hesabı", "vadesiz hesap", "vadeli hesap"]
+rules = [
+    "Vadesiz or vadeli accounts: join products and filter product_code (see products).",
+    "Currently open accounts: status = 'ACTIVE'. Accounts opened in a period: filter open_date.",
+    "Use account_daily_balances for balances; accounts has no balance column.",
+]
+
+[columns.open_date]
+description = "Account opening date (hesap açılış tarihi)."
+
+[columns.close_date]
+description = "Closing date (kapanış tarihi); NULL while the account is open."
+
+[columns.status]
+values = { ACTIVE = "açık, aktif hesap", CLOSED = "kapalı, kapanmış hesap" }
+
+[[examples]]
+question = "Aktif bireysel vadeli mevduat hesabı sayısı"
+sql = """
+SELECT COUNT(*) AS hesap_sayisi
+FROM accounts AS a
+JOIN products AS p ON p.product_id = a.product_id
+WHERE p.product_code = 'DEP-TIME-IND' AND a.status = 'ACTIVE'
+"""
+
+[[examples]]
+question = "2024 yılında açılan hesapların ürünlere göre dağılımı"
+sql = """
+SELECT p.product_name, COUNT(*) AS hesap_sayisi
+FROM accounts AS a
+JOIN products AS p ON p.product_id = a.product_id
+WHERE a.open_date >= '2024-01-01' AND a.open_date < '2025-01-01'
+GROUP BY p.product_name
+ORDER BY hesap_sayisi DESC
+"""

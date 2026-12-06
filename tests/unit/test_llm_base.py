@@ -54,9 +54,10 @@ def test_schema_context_lists_tables_but_hides_pii_columns() -> None:
         assert column not in context
 
 
-def test_prompt_contains_question_schema_and_dates() -> None:
+def test_prompt_contains_question_schema_semantic_notes_and_dates() -> None:
     context = PromptContext(
         schema="CREATE TABLE t (x);",
+        semantic="### t\nNotes about t.",
         today=date(2026, 12, 5),
         data_start=date(2023, 1, 2),
         data_end=date(2026, 9, 30),
@@ -64,5 +65,6 @@ def test_prompt_contains_question_schema_and_dates() -> None:
     prompt = render_text_to_sql_prompt("Kaç müşteri var?", context)
     assert "Kaç müşteri var?" in prompt
     assert "CREATE TABLE t (x);" in prompt
+    assert "### t\nNotes about t." in prompt
     assert "Today is 2026-12-05. The data covers 2023-01-02 to 2026-09-30." in prompt
     assert "$" not in prompt

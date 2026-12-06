@@ -21,6 +21,7 @@ from app.core.exceptions import (
 from app.db.connection import QueryResult, execute_readonly_query
 from app.llm.base import PromptContext, RefusalReason, SQLGenerator
 from app.llm.schema_context import load_schema_context
+from app.llm.semantic_layer import load_semantic_context
 from app.pipeline.steps.sql_validator import validate_sql
 
 REFUSAL_ERRORS: dict[RefusalReason, type[QuestionRejectedError]] = {
@@ -64,6 +65,7 @@ def run_text_to_sql(
     data_start, data_end = load_data_period(settings.bank_db_path)
     context = PromptContext(
         schema=load_schema_context(),
+        semantic=load_semantic_context(),
         today=today or date.today(),
         data_start=data_start,
         data_end=data_end,

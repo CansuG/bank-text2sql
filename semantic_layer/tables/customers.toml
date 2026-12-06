@@ -1,0 +1,42 @@
+table = "customers"
+description = "One row per customer, individual (bireysel) or corporate (kurumsal, tüzel). Names and identity or tax numbers are not available."
+synonyms = ["müşteri", "bireysel müşteri", "kurumsal müşteri", "tüzel müşteri", "firma", "şirket"]
+rules = [
+    "'Kurumsal müşteri' means customer_type = 'CORPORATE'. Use segment = 'CORPORATE' only when the question names the segment.",
+    "'KOBİ' alone means segment = 'SME'. In a loan question it may mean the KOBİ Kredisi product (products.product_code = 'LN-SME'); state the choice in assumptions.",
+    "After joins, count customers with COUNT(DISTINCT customers.customer_id).",
+]
+
+[columns.customer_type]
+values = { INDIVIDUAL = "bireysel, gerçek kişi", CORPORATE = "kurumsal, tüzel kişi, şirket, firma" }
+
+[columns.segment]
+description = "Allowed values depend on customer_type: MASS, AFFLUENT, PRIVATE for individuals; MICRO, SME, COMMERCIAL, CORPORATE for corporates."
+values = { MASS = "kitle (bireysel)", AFFLUENT = "varlıklı (affluent)", PRIVATE = "özel bankacılık (private)", MICRO = "mikro işletme", SME = "KOBİ, küçük ve orta ölçekli işletme", COMMERCIAL = "ticari", CORPORATE = "kurumsal segment, büyük şirketler" }
+
+[columns.city]
+description = "Turkish city name with Turkish letters, for example 'İstanbul', 'İzmir', 'Diyarbakır'."
+
+[columns.risk_band]
+values = { LOW = "düşük risk", MEDIUM = "orta risk", HIGH = "yüksek risk" }
+
+[columns.onboarding_date]
+description = "Date the customer joined the bank (müşteri olma tarihi)."
+
+[[examples]]
+question = "Şehirlere göre bireysel müşteri sayısı"
+sql = """
+SELECT city, COUNT(*) AS musteri_sayisi
+FROM customers
+WHERE customer_type = 'INDIVIDUAL'
+GROUP BY city
+ORDER BY musteri_sayisi DESC
+"""
+
+[[examples]]
+question = "Yüksek riskli KOBİ müşterisi kaç tane?"
+sql = """
+SELECT COUNT(*) AS musteri_sayisi
+FROM customers
+WHERE segment = 'SME' AND risk_band = 'HIGH'
+"""
