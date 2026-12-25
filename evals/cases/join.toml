@@ -1,0 +1,91 @@
+# Questions that need joins across tables.
+
+[[case]]
+id = "join-001"
+question = "Ürünlere göre aktif hesap sayısı"
+tags = ["join", "group"]
+tables = ["accounts", "products"]
+gold_sql = """
+SELECT p.product_name, COUNT(*) FROM accounts AS a
+JOIN products AS p ON p.product_id = a.product_id WHERE a.status = 'ACTIVE'
+GROUP BY p.product_name
+"""
+alt_gold_sql = ["""
+SELECT p.product_code, COUNT(*) FROM accounts AS a
+JOIN products AS p ON p.product_id = a.product_id WHERE a.status = 'ACTIVE'
+GROUP BY p.product_code
+"""]
+
+[[case]]
+id = "join-002"
+question = "Segmentlere göre toplam kredi tutarı"
+tags = ["join", "group"]
+tables = ["loans", "customers"]
+gold_sql = """
+SELECT c.segment, ROUND(SUM(l.principal_amount), 2) FROM loans AS l
+JOIN customers AS c ON c.customer_id = l.customer_id GROUP BY c.segment
+"""
+
+[[case]]
+id = "join-003"
+question = "Şehirlere göre takipteki kredi sayısı"
+tags = ["join", "group", "business_term"]
+tables = ["loans", "customers"]
+gold_sql = """
+SELECT c.city, COUNT(*) FROM loans AS l JOIN customers AS c ON c.customer_id = l.customer_id
+WHERE l.status = 'DEFAULTED' GROUP BY c.city
+"""
+
+[[case]]
+id = "join-004"
+question = "Kredisi olan kaç bireysel müşteri var?"
+tags = ["join", "distinct"]
+tables = ["loans", "customers"]
+gold_sql = """
+SELECT COUNT(DISTINCT c.customer_id) FROM customers AS c
+JOIN loans AS l ON l.customer_id = c.customer_id WHERE c.customer_type = 'INDIVIDUAL'
+"""
+
+[[case]]
+id = "join-005"
+question = "Hem vadeli mevduat hesabı hem de kredisi olan müşteri sayısı"
+tags = ["join", "distinct"]
+tables = ["accounts", "products", "loans"]
+gold_sql = """
+SELECT COUNT(DISTINCT a.customer_id) FROM accounts AS a
+JOIN products AS p ON p.product_id = a.product_id
+WHERE p.product_code LIKE 'DEP-TIME-%'
+  AND a.customer_id IN (SELECT customer_id FROM loans)
+"""
+
+[[case]]
+id = "join-006"
+question = "Risk grubuna göre ortalama kredi faiz oranı"
+tags = ["join", "group"]
+tables = ["loans", "customers"]
+gold_sql = """
+SELECT c.risk_band, ROUND(AVG(l.interest_rate), 2) FROM loans AS l
+JOIN customers AS c ON c.customer_id = l.customer_id GROUP BY c.risk_band
+"""
+
+[[case]]
+id = "join-007"
+question = "Kanallara göre kurumsal müşterilerin işlem sayısı"
+tags = ["join", "group"]
+tables = ["transactions", "accounts", "customers"]
+gold_sql = """
+SELECT t.channel, COUNT(*) FROM transactions AS t
+JOIN accounts AS a ON a.account_id = t.account_id
+JOIN customers AS c ON c.customer_id = a.customer_id
+WHERE c.customer_type = 'CORPORATE' GROUP BY t.channel
+"""
+
+[[case]]
+id = "join-008"
+question = "Hiç kredisi olmayan kurumsal müşteri sayısı"
+tags = ["join", "anti_join"]
+tables = ["customers", "loans"]
+gold_sql = """
+SELECT COUNT(*) FROM customers AS c WHERE c.customer_type = 'CORPORATE'
+  AND NOT EXISTS (SELECT 1 FROM loans AS l WHERE l.customer_id = c.customer_id)
+"""

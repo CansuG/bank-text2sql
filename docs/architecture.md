@@ -55,6 +55,7 @@ Log lines carry a request id but not the question.
 | Pipeline | `app/pipeline/text_to_sql.py` | `run_text_to_sql`: run the guardrail, resolve time expressions, build the prompt context, draft, turn a refusal into its error (`REFUSAL_ERRORS`), validate, check that the SQL uses every resolved period (`check_periods_are_used`), then execute. `QueryTrace` records what each step did (guardrail rule, periods, raw and executed SQL, LLM and SQL timings) for the audit trail, also when a step raises. Code-written period assumptions come first in the result, the LLM's follow. Returns `TextToSQLResult`. `load_data_period` reads the first and last balance date (cached per file and modification time). |
 | Database schema | `app/db/schema.sql` | Tables, CHECK constraints and indexes for the synthetic bank. |
 | Synthetic data generator | `scripts/generate_data.py` | `build_database` and `GeneratorConfig` (seeded, reproducible), plus a post-generation `validate` step. Defaults: 4,500 individual and 500 corporate customers, 2023-01-01 to yesterday (same seed and `end` give the same database). Rows are written in batches of accounts, so memory stays flat. The CLI (`--start`, `--end`, `--individuals`, `--corporates`) writes to `data/generated/bank.db` by default; this folder is gitignored. |
+| Evaluation set | `evals/` | 63 cases in `evals/cases/*.toml` (gold SQL or an expected error code, expected tables, tags), loaded by `load_cases` (`evals/cases.py`). `evals/run.py` runs them through `run_text_to_sql` against the pinned `data/generated/eval.db` with a fixed today (`evals/config.py`); `results_match` (`evals/compare.py`) compares results by value, and `tables_in` extracts the tables a query reads. Reports go to `evals/reports/` (gitignored); the current scores are in `evals/BASELINE.md`. `tests/integration/test_eval_cases.py` checks the cases without an LLM. |
 | Test double | `tests/fakes.py` | `FakeSQLGenerator`: returns a fixed SQL string and records its calls. Application code never imports it. |
 
 Error classes (`app/core/exceptions.py`):
@@ -349,8 +350,10 @@ each reject writes on their own; neither depends on the other.
 
 **Planned (Phase 3): Evaluation, then schema RAG**
 
-1. **Evaluation set first.** Questions with the expected tables and the expected result, so
-   that every later change is measured.
+1. **Evaluation set first.** Done (`evals/`, see `evals/README.md`). 63 questions with gold
+   SQL or an expected refusal, compared by executing both on a pinned database. First
+   baseline in `evals/BASELINE.md`: 54/63 with `gemini-3.1-flash-lite`; seven of the nine
+   failures are the period check rejecting correct SQL, which is the next fix.
 2. **Schema RAG.** The semantic-layer docs are indexed. For each question, hybrid retrieval
    (keyword match plus embedding similarity) selects the relevant tables, and foreign keys
    add the tables needed for joins. Only those tables' PII-free schema goes to the LLM,

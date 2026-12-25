@@ -41,3 +41,6 @@ htmlcov/
 .vscode/
 .idea/
 .DS_Store
+
+# Evaluation reports (one JSON per run)
+evals/reports/

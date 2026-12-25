@@ -1,0 +1,81 @@
+# Balances are snapshots: totals use one balance_date, averages use AVG over the period.
+
+[[case]]
+id = "balance-001"
+question = "Müşteri tipine göre güncel toplam mevduat"
+tags = ["balance", "snapshot"]
+tables = ["account_daily_balances", "accounts", "customers"]
+gold_sql = """
+SELECT c.customer_type, ROUND(SUM(b.balance), 2) FROM account_daily_balances AS b
+JOIN accounts AS a ON a.account_id = b.account_id
+JOIN customers AS c ON c.customer_id = a.customer_id
+WHERE b.balance_date = (SELECT MAX(balance_date) FROM account_daily_balances)
+GROUP BY c.customer_type
+"""
+
+[[case]]
+id = "balance-002"
+question = "Eylül sonu itibarıyla vadeli mevduat toplamı ne kadardı?"
+tags = ["balance", "snapshot", "time"]
+tables = ["account_daily_balances", "accounts", "products"]
+gold_sql = """
+SELECT ROUND(SUM(b.balance), 2) FROM account_daily_balances AS b
+JOIN accounts AS a ON a.account_id = b.account_id
+JOIN products AS p ON p.product_id = a.product_id
+WHERE p.product_code LIKE 'DEP-TIME-%'
+  AND b.balance_date = (SELECT MAX(balance_date) FROM account_daily_balances
+                        WHERE balance_date >= '2026-09-01' AND balance_date < '2026-10-01')
+"""
+notes = "A correct query that writes balance_date = '2026-09-30' fails the period check."
+
+[[case]]
+id = "balance-003"
+question = "2025 yılında bireysel müşterilerin ortalama günlük bakiyesi"
+tags = ["balance", "average", "time"]
+tables = ["account_daily_balances", "accounts", "customers"]
+gold_sql = """
+SELECT ROUND(AVG(b.balance), 2) FROM account_daily_balances AS b
+JOIN accounts AS a ON a.account_id = b.account_id
+JOIN customers AS c ON c.customer_id = a.customer_id
+WHERE c.customer_type = 'INDIVIDUAL'
+  AND b.balance_date >= '2025-01-01' AND b.balance_date < '2026-01-01'
+"""
+
+[[case]]
+id = "balance-004"
+question = "Güncel bakiyesi 1 milyon TL'nin üzerinde olan kaç hesap var?"
+tags = ["balance", "snapshot"]
+tables = ["account_daily_balances"]
+gold_sql = """
+SELECT COUNT(*) FROM account_daily_balances
+WHERE balance_date = (SELECT MAX(balance_date) FROM account_daily_balances)
+  AND balance > 1000000
+"""
+
+[[case]]
+id = "balance-005"
+question = "Güncel toplam mevduatı en yüksek 5 şehir"
+tags = ["balance", "snapshot", "ranking"]
+tables = ["account_daily_balances", "accounts", "customers"]
+order_matters = true
+gold_sql = """
+SELECT c.city, ROUND(SUM(b.balance), 2) AS toplam FROM account_daily_balances AS b
+JOIN accounts AS a ON a.account_id = b.account_id
+JOIN customers AS c ON c.customer_id = a.customer_id
+WHERE b.balance_date = (SELECT MAX(balance_date) FROM account_daily_balances)
+GROUP BY c.city ORDER BY toplam DESC LIMIT 5
+"""
+
+[[case]]
+id = "balance-006"
+question = "Son 1 ayda ortalama günlük bakiyesi en yüksek segment hangisi?"
+tags = ["balance", "average", "time", "ranking"]
+tables = ["account_daily_balances", "accounts", "customers"]
+order_matters = true
+gold_sql = """
+SELECT c.segment, ROUND(AVG(b.balance), 2) AS ortalama FROM account_daily_balances AS b
+JOIN accounts AS a ON a.account_id = b.account_id
+JOIN customers AS c ON c.customer_id = a.customer_id
+WHERE b.balance_date >= '2026-11-27' AND b.balance_date < '2026-12-27'
+GROUP BY c.segment ORDER BY ortalama DESC LIMIT 1
+"""

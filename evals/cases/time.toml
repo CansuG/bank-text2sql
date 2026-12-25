@@ -1,0 +1,129 @@
+# Time expressions resolved by app/pipeline/steps/time_parser.py. Today is 2026-12-26
+# (evals/config.py); the gold SQL uses the parser's bounds, start and end_exclusive.
+
+[[case]]
+id = "time-001"
+question = "Son 3 ayda kaç kredi kullandırıldı?"
+tags = ["time", "rolling"]
+tables = ["loans"]
+gold_sql = """
+SELECT COUNT(*) FROM loans
+WHERE disbursement_date >= '2026-09-27' AND disbursement_date < '2026-12-27'
+"""
+
+[[case]]
+id = "time-002"
+question = "Geçen ay kaç hesap açıldı?"
+tags = ["time", "relative"]
+tables = ["accounts"]
+gold_sql = "SELECT COUNT(*) FROM accounts WHERE open_date >= '2026-11-01' AND open_date < '2026-12-01'"
+
+[[case]]
+id = "time-003"
+question = "Eylül'de kanallara göre işlem sayısı"
+tags = ["time", "month", "group"]
+tables = ["transactions"]
+gold_sql = """
+SELECT channel, COUNT(*) FROM transactions
+WHERE txn_ts >= '2026-09-01' AND txn_ts < '2026-10-01' GROUP BY channel
+"""
+
+[[case]]
+id = "time-004"
+question = "2025 yılında kaç konut kredisi kullandırıldı?"
+tags = ["time", "year", "business_term"]
+tables = ["loans", "products"]
+gold_sql = """
+SELECT COUNT(*) FROM loans AS l JOIN products AS p ON p.product_id = l.product_id
+WHERE p.product_code = 'LN-MORTGAGE'
+  AND l.disbursement_date >= '2025-01-01' AND l.disbursement_date < '2026-01-01'
+"""
+
+[[case]]
+id = "time-005"
+question = "2025 3. çeyrekte KOBİ kredisi kullandırım tutarı"
+tags = ["time", "quarter", "business_term"]
+tables = ["loans", "products"]
+gold_sql = """
+SELECT ROUND(SUM(l.principal_amount), 2) FROM loans AS l
+JOIN products AS p ON p.product_id = l.product_id
+WHERE p.product_code = 'LN-SME'
+  AND l.disbursement_date >= '2025-07-01' AND l.disbursement_date < '2025-10-01'
+"""
+
+[[case]]
+id = "time-006"
+question = "Bu yıl kaç kurumsal müşteri kazandık?"
+tags = ["time", "relative"]
+tables = ["customers"]
+gold_sql = """
+SELECT COUNT(*) FROM customers WHERE customer_type = 'CORPORATE'
+  AND onboarding_date >= '2026-01-01' AND onboarding_date < '2026-12-27'
+"""
+
+[[case]]
+id = "time-007"
+question = "Son 7 günde yapılan havale tutarı toplamı"
+tags = ["time", "rolling", "business_term"]
+tables = ["transactions"]
+gold_sql = """
+SELECT ROUND(SUM(amount), 2) FROM transactions
+WHERE txn_type IN ('TRANSFER_IN', 'TRANSFER_OUT')
+  AND txn_ts >= '2026-12-20' AND txn_ts < '2026-12-27'
+"""
+notes = "Havale without a direction means both directions (semantic layer rule)."
+
+[[case]]
+id = "time-008"
+question = "2025 ve 2026 yıllarında açılan hesap sayısını yıl bazında listele"
+tags = ["time", "year", "comparison"]
+tables = ["accounts"]
+gold_sql = """
+SELECT strftime('%Y', open_date), COUNT(*) FROM accounts
+WHERE (open_date >= '2025-01-01' AND open_date < '2026-01-01')
+   OR (open_date >= '2026-01-01' AND open_date < '2026-12-27')
+GROUP BY strftime('%Y', open_date)
+"""
+notes = "Two periods in one question; 2026 is still running, so it ends today. This is the case that was unstable in live tests."
+
+[[case]]
+id = "time-009"
+question = "Dün kaç işlem yapıldı?"
+tags = ["time", "relative"]
+tables = ["transactions"]
+gold_sql = "SELECT COUNT(*) FROM transactions WHERE txn_ts >= '2026-12-25' AND txn_ts < '2026-12-26'"
+
+[[case]]
+id = "time-010"
+question = "Geçen hafta mobil kanaldan yapılan işlemlerin toplam tutarı"
+tags = ["time", "relative"]
+tables = ["transactions"]
+gold_sql = """
+SELECT ROUND(SUM(amount), 2) FROM transactions
+WHERE channel = 'MOBILE' AND txn_ts >= '2026-12-14' AND txn_ts < '2026-12-21'
+"""
+
+[[case]]
+id = "time-011"
+question = "Son 6 ayda kullandırılan ihtiyaç kredilerinin ortalama tutarı"
+tags = ["time", "rolling", "business_term"]
+tables = ["loans", "products"]
+gold_sql = """
+SELECT ROUND(AVG(l.principal_amount), 2) FROM loans AS l
+JOIN products AS p ON p.product_id = l.product_id
+WHERE p.product_code = 'LN-PERSONAL'
+  AND l.disbursement_date >= '2026-06-27' AND l.disbursement_date < '2026-12-27'
+"""
+
+[[case]]
+id = "time-012"
+question = "Bu ay segmentlere göre ortalama günlük bakiye"
+tags = ["time", "relative", "balance"]
+tables = ["account_daily_balances", "accounts", "customers"]
+gold_sql = """
+SELECT c.segment, ROUND(AVG(b.balance), 2) FROM account_daily_balances AS b
+JOIN accounts AS a ON a.account_id = b.account_id
+JOIN customers AS c ON c.customer_id = a.customer_id
+WHERE b.balance_date >= '2026-12-01' AND b.balance_date < '2026-12-27'
+GROUP BY c.segment
+"""

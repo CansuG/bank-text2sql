@@ -15,7 +15,8 @@ How it works, the safety layers and the key design decisions: [docs/architecture
 - [ ] Phase 2 – Smart pipeline: selectable LLM providers (Gemini done; Anthropic, OpenAI and
       others next), refusals and stated assumptions (done), semantic layer and schema docs
       (done), time parser (done), rule-based guardrail (done), audit logging (done)
-- [ ] Phase 3 – Evaluation set, then schema RAG measured against it
+- [ ] Phase 3 – Evaluation set (done, see [evals/](evals/README.md)), then schema RAG
+      measured against it
 - [ ] Phase 4 – Productionization: Docker, CI, drop the unused `httpx` dev dependency.
       MCP interface: expose the existing text-to-SQL pipeline as one read-only MCP tool,
       `ask_bank_data(question)`. Existing REST endpoint stays unchanged. Only the entry
@@ -48,6 +49,7 @@ uv run python -m scripts.generate_data
 uv run pytest                  # tests
 uv run ruff check .            # lint
 uv run mypy app                # type check
+uv run python -m evals.run     # evaluation set (needs eval.db and an LLM; see evals/README.md)
 
 # dev server; --reload-dir keeps the watcher off .venv and caches
 uv run uvicorn app.main:app --reload --reload-dir app

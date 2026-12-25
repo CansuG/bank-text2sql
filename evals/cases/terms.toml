@@ -1,0 +1,96 @@
+# Turkish business terms that the semantic layer maps to codes and rules.
+
+[[case]]
+id = "terms-001"
+question = "Takipteki kredi sayısı kaç?"
+tags = ["business_term"]
+tables = ["loans"]
+gold_sql = "SELECT COUNT(*) FROM loans WHERE status = 'DEFAULTED'"
+
+[[case]]
+id = "terms-002"
+question = "Toplam kaç taşıt kredisi var?"
+tags = ["business_term"]
+tables = ["loans", "products"]
+gold_sql = """
+SELECT COUNT(*) FROM loans AS l JOIN products AS p ON p.product_id = l.product_id
+WHERE p.product_code = 'LN-AUTO'
+"""
+
+[[case]]
+id = "terms-003"
+question = "İhtiyaç kredilerinin ortalama faiz oranı nedir?"
+tags = ["business_term"]
+tables = ["loans", "products"]
+gold_sql = """
+SELECT ROUND(AVG(l.interest_rate), 2) FROM loans AS l
+JOIN products AS p ON p.product_id = l.product_id WHERE p.product_code = 'LN-PERSONAL'
+"""
+
+[[case]]
+id = "terms-004"
+question = "Varlıklı segmentte kaç müşteri var?"
+tags = ["business_term"]
+tables = ["customers"]
+gold_sql = "SELECT COUNT(*) FROM customers WHERE segment = 'AFFLUENT'"
+
+[[case]]
+id = "terms-005"
+question = "Özel bankacılık müşterilerinin şehirlere göre dağılımı"
+tags = ["business_term", "group"]
+tables = ["customers"]
+gold_sql = "SELECT city, COUNT(*) FROM customers WHERE segment = 'PRIVATE' GROUP BY city"
+
+[[case]]
+id = "terms-006"
+question = "Kapanmış vadesiz mevduat hesabı sayısı"
+tags = ["business_term"]
+tables = ["accounts", "products"]
+gold_sql = """
+SELECT COUNT(*) FROM accounts AS a JOIN products AS p ON p.product_id = a.product_id
+WHERE p.product_code LIKE 'DEP-DEMAND-%' AND a.status = 'CLOSED'
+"""
+
+[[case]]
+id = "terms-007"
+question = "Tüzel müşterilere ait vadeli hesap sayısı"
+tags = ["business_term"]
+tables = ["accounts", "products"]
+gold_sql = """
+SELECT COUNT(*) FROM accounts AS a JOIN products AS p ON p.product_id = a.product_id
+WHERE p.product_code = 'DEP-TIME-CORP'
+"""
+alt_gold_sql = ["""
+SELECT COUNT(*) FROM accounts AS a JOIN products AS p ON p.product_id = a.product_id
+JOIN customers AS c ON c.customer_id = a.customer_id
+WHERE p.product_code LIKE 'DEP-TIME-%' AND c.customer_type = 'CORPORATE'
+"""]
+
+[[case]]
+id = "terms-008"
+question = "Ticari kredilerin toplam hacmi ne kadar?"
+tags = ["business_term", "aggregate"]
+tables = ["loans", "products"]
+gold_sql = """
+SELECT ROUND(SUM(l.principal_amount), 2) FROM loans AS l
+JOIN products AS p ON p.product_id = l.product_id WHERE p.product_code = 'LN-COMMERCIAL'
+"""
+notes = "Kredi hacmi is SUM(principal_amount) over all statuses (semantic layer rule)."
+
+[[case]]
+id = "terms-009"
+question = "Kurumsal müşterilerin takipteki kredi oranı yüzde kaç?"
+tags = ["business_term", "ratio"]
+tables = ["loans", "customers"]
+gold_sql = """
+SELECT ROUND(100.0 * SUM(l.status = 'DEFAULTED') / COUNT(*), 2) FROM loans AS l
+JOIN customers AS c ON c.customer_id = l.customer_id WHERE c.customer_type = 'CORPORATE'
+"""
+notes = "NPL ratio by count, as a percentage (semantic layer rule)."
+
+[[case]]
+id = "terms-010"
+question = "ATM'den yapılan para çekme işlemi sayısı"
+tags = ["business_term", "count"]
+tables = ["transactions"]
+gold_sql = "SELECT COUNT(*) FROM transactions WHERE channel = 'ATM' AND txn_type = 'WITHDRAWAL'"

@@ -1,0 +1,57 @@
+# Basic counts and aggregations on one table.
+
+[[case]]
+id = "basic-001"
+question = "Toplam kaç müşteri var?"
+tags = ["count"]
+tables = ["customers"]
+gold_sql = "SELECT COUNT(*) FROM customers"
+
+[[case]]
+id = "basic-002"
+question = "Bireysel ve kurumsal müşteri sayıları nedir?"
+tags = ["count", "group"]
+tables = ["customers"]
+gold_sql = "SELECT customer_type, COUNT(*) FROM customers GROUP BY customer_type"
+
+[[case]]
+id = "basic-003"
+question = "Kaç aktif mevduat hesabı var?"
+tags = ["count"]
+tables = ["accounts"]
+gold_sql = "SELECT COUNT(*) FROM accounts WHERE status = 'ACTIVE'"
+
+[[case]]
+id = "basic-004"
+question = "Durumlarına göre kredi sayıları"
+tags = ["count", "group"]
+tables = ["loans"]
+gold_sql = "SELECT status, COUNT(*) FROM loans GROUP BY status"
+
+[[case]]
+id = "basic-005"
+question = "Kredilerin ortalama vadesi kaç ay?"
+tags = ["aggregate"]
+tables = ["loans"]
+gold_sql = "SELECT ROUND(AVG(term_months), 2) FROM loans"
+
+[[case]]
+id = "basic-006"
+question = "En yüksek kredi faiz oranı kaç?"
+tags = ["aggregate"]
+tables = ["loans"]
+gold_sql = "SELECT MAX(interest_rate) FROM loans"
+
+[[case]]
+id = "basic-007"
+question = "Risk gruplarına göre müşteri sayısı"
+tags = ["count", "group"]
+tables = ["customers"]
+gold_sql = "SELECT risk_band, COUNT(*) FROM customers GROUP BY risk_band"
+
+[[case]]
+id = "basic-008"
+question = "Kaç farklı şehirde müşterimiz var?"
+tags = ["count"]
+tables = ["customers"]
+gold_sql = "SELECT COUNT(DISTINCT city) FROM customers"

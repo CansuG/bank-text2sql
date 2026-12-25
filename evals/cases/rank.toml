@@ -1,0 +1,60 @@
+# Rankings and top-N: row order counts, and the ranked value must be returned.
+
+[[case]]
+id = "rank-001"
+question = "En çok müşterisi olan 3 şehir"
+tags = ["ranking"]
+tables = ["customers"]
+order_matters = true
+gold_sql = "SELECT city, COUNT(*) AS n FROM customers GROUP BY city ORDER BY n DESC LIMIT 3"
+
+[[case]]
+id = "rank-002"
+question = "Ortalama faiz oranı en yüksek kredi ürünü hangisi?"
+tags = ["ranking", "join"]
+tables = ["loans", "products"]
+order_matters = true
+gold_sql = """
+SELECT p.product_name, ROUND(AVG(l.interest_rate), 2) AS ort FROM loans AS l
+JOIN products AS p ON p.product_id = l.product_id
+GROUP BY p.product_name ORDER BY ort DESC LIMIT 1
+"""
+alt_gold_sql = ["""
+SELECT p.product_code, ROUND(AVG(l.interest_rate), 2) AS ort FROM loans AS l
+JOIN products AS p ON p.product_id = l.product_id
+GROUP BY p.product_code ORDER BY ort DESC LIMIT 1
+"""]
+
+[[case]]
+id = "rank-003"
+question = "En yüksek tutarlı 5 kredinin tutarı ve kullandırım tarihi"
+tags = ["ranking"]
+tables = ["loans"]
+order_matters = true
+gold_sql = """
+SELECT principal_amount, disbursement_date FROM loans
+ORDER BY principal_amount DESC LIMIT 5
+"""
+
+[[case]]
+id = "rank-004"
+question = "Toplam işlem tutarı en yüksek kanal hangisi?"
+tags = ["ranking"]
+tables = ["transactions"]
+order_matters = true
+gold_sql = """
+SELECT channel, ROUND(SUM(amount), 2) AS toplam FROM transactions
+GROUP BY channel ORDER BY toplam DESC LIMIT 1
+"""
+
+[[case]]
+id = "rank-005"
+question = "Segmentleri kredi sayısına göre çoktan aza sırala"
+tags = ["ranking", "join"]
+tables = ["loans", "customers"]
+order_matters = true
+gold_sql = """
+SELECT c.segment, COUNT(*) AS n FROM loans AS l
+JOIN customers AS c ON c.customer_id = l.customer_id
+GROUP BY c.segment ORDER BY n DESC
+"""
