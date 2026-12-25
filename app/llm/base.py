@@ -61,6 +61,9 @@ class PromptContext:
     today: date
     data_start: date  # first and last day covered by the data
     data_end: date
+    # Date ranges resolved in code from the question's time expressions, one per line,
+    # or "none". See app/pipeline/steps/time_parser.py.
+    time_ranges: str = "none"
 
 
 class SQLGenerator(Protocol):
@@ -76,6 +79,7 @@ def render_text_to_sql_prompt(question: str, context: PromptContext) -> str:
         today=context.today.isoformat(),
         data_start=context.data_start.isoformat(),
         data_end=context.data_end.isoformat(),
+        time_ranges=context.time_ranges,
         question=question,
     )
 

@@ -61,10 +61,12 @@ def test_prompt_contains_question_schema_semantic_notes_and_dates() -> None:
         today=date(2026, 12, 5),
         data_start=date(2023, 1, 2),
         data_end=date(2026, 9, 30),
+        time_ranges="  - \"son 3 ay\": start '2026-09-06', end_exclusive '2026-12-06'",
     )
     prompt = render_text_to_sql_prompt("Kaç müşteri var?", context)
     assert "Kaç müşteri var?" in prompt
     assert "CREATE TABLE t (x);" in prompt
     assert "### t\nNotes about t." in prompt
     assert "Today is 2026-12-05. The data covers 2023-01-02 to 2026-09-30." in prompt
+    assert "\"son 3 ay\": start '2026-09-06', end_exclusive '2026-12-06'" in prompt
     assert "$" not in prompt

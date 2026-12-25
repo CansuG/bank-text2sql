@@ -33,15 +33,16 @@ are sent.
 | Request/response models | `app/schemas/query.py` | `QueryRequest`, `QueryResponse`, `ErrorResponse`. |
 | Config | `app/core/config.py` | `Settings` (pydantic-settings, reads environment and `.env`; template in `.env.example`); `get_settings` is cached. The API key is a `SecretStr` and has no default value. |
 | Error hierarchy | `app/core/exceptions.py` | `AppError` and subclasses. Each class carries an HTTP status, an `error_code` and a Turkish `user_message`. The `detail` text is for logs only. |
+| Time parser | `app/pipeline/steps/time_parser.py` | `resolve_time_expressions`: turns Turkish time expressions ("son 3 ay", "geçen ay", "Eylül", "Eylül 2025", "2025", "3. çeyrek 2025", "bugün", "dün") into exact `ResolvedPeriod` ranges anchored to today. "son N gün/hafta/ay/yıl" is a rolling window ending today; a running period ends today; a month or quarter without a year is the most recent one that has started. Each period carries its Turkish `assumption` sentence; `coverage_note` adds one note when a period reaches outside the data (missing only today is not reported, since the data ends yesterday). Unrecognised expressions are left to the LLM. |
 | SQL validator | `app/pipeline/steps/sql_validator.py` | `validate_sql`: checks the sqlglot AST and returns SQL regenerated from that AST. |
 | Read-only connection | `app/db/connection.py` | `open_readonly`, `execute_readonly_query`, `QueryResult`, the authorizer (`_authorizer`), error mapping (`_classify`) and `PII_COLUMNS`. |
-| LLM interface | `app/llm/base.py` | `SQLGenerator` (Protocol), `SQLDraft` (Pydantic model: `decision` is `answer` with `sql` and `assumptions`, or `refuse` with a `refusal_reason`), `PromptContext` (schema, semantic-layer notes, today, data period), `parse_sql_draft`, `render_text_to_sql_prompt`. |
+| LLM interface | `app/llm/base.py` | `SQLGenerator` (Protocol), `SQLDraft` (Pydantic model: `decision` is `answer` with `sql` and `assumptions`, or `refuse` with a `refusal_reason`), `PromptContext` (schema, semantic-layer notes, today, data period, resolved time ranges), `parse_sql_draft`, `render_text_to_sql_prompt`. |
 | Provider selection | `app/llm/factory.py` | `build_sql_generator`: picks the implementation registered for `LLM_PROVIDER` and checks that `LLM_API_KEY` and `LLM_MODEL` are set. |
 | Gemini provider | `app/llm/gemini.py` | `GeminiSQLGenerator` (Google Gen AI SDK, `models.generate_content`). Asks for JSON matching `SQLDraft`'s JSON schema, parses the answer with `parse_sql_draft`, and maps SDK and network errors to `LLMUnavailableError`. `build_gemini_generator` caches one client per configuration. |
-| Prompt template | `app/llm/prompts/text_to_sql.md` | Provider-agnostic prompt with `$schema`, `$semantic`, `$today`, `$data_start`, `$data_end` and `$question` placeholders. Holds the refusal rules, the rule for open time expressions (most recent matching period, gaps in the data named in the assumptions) and the output rules (Turkish explanation, column aliases). |
+| Prompt template | `app/llm/prompts/text_to_sql.md` | Provider-agnostic prompt with `$schema`, `$semantic`, `$today`, `$data_start`, `$data_end`, `$time_ranges` and `$question` placeholders. Holds the refusal rules, the rule for resolved time ranges (use both bounds as literals, `col >= 'start' AND col < 'end_exclusive'`, no `date('now')`), the fallback rule for open time expressions the parser does not recognise (most recent matching period, gaps in the data named in the assumptions) and the output rules (Turkish explanation, column aliases). |
 | Schema context | `app/llm/schema_context.py` | `build_schema_context` / `load_schema_context`: the schema text the LLM sees, derived from `app/db/schema.sql` with PII columns removed. |
 | Semantic layer | `semantic_layer/tables/<table>.toml`, `app/llm/semantic_layer.py` | One TOML file per table (read with the standard-library `tomllib`): description, Turkish business terms, column notes, the Turkish meaning of coded values, usage rules and example questions with SQL. `load_semantic_layer` parses each file into `TableDoc` and checks it against `app/db/schema.sql`, raising `SemanticLayerError` (see section 4, item 7); every schema table needs a doc. `render_semantic_context` turns the docs into prompt text; `load_semantic_context` caches it. |
-| Pipeline | `app/pipeline/text_to_sql.py` | `run_text_to_sql`: build the prompt context, draft, turn a refusal into its error (`REFUSAL_ERRORS`), then validate and execute. Returns `TextToSQLResult`. `load_data_period` reads the first and last balance date (cached per file and modification time). |
+| Pipeline | `app/pipeline/text_to_sql.py` | `run_text_to_sql`: resolve time expressions, build the prompt context, draft, turn a refusal into its error (`REFUSAL_ERRORS`), validate, check that the SQL uses every resolved period (`check_periods_are_used`), then execute. Code-written period assumptions come first in the result, the LLM's follow. Returns `TextToSQLResult`. `load_data_period` reads the first and last balance date (cached per file and modification time). |
 | Database schema | `app/db/schema.sql` | Tables, CHECK constraints and indexes for the synthetic bank. |
 | Synthetic data generator | `scripts/generate_data.py` | `build_database` and `GeneratorConfig` (seeded, reproducible), plus a post-generation `validate` step. Defaults: 4,500 individual and 500 corporate customers, 2023-01-01 to yesterday (same seed and `end` give the same database). Rows are written in batches of accounts, so memory stays flat. The CLI (`--start`, `--end`, `--individuals`, `--corporates`) writes to `data/generated/bank.db` by default; this folder is gitignored. |
 | Test double | `tests/fakes.py` | `FakeSQLGenerator`: returns a fixed SQL string and records its calls. Application code never imports it. |
@@ -76,21 +77,27 @@ safety layers in section 4 still block unsafe SQL.
 3. **Prompt context** (`app/pipeline/text_to_sql.py` → `app/llm/schema_context.py`,
    `app/llm/semantic_layer.py`). `run_text_to_sql` builds a `PromptContext`: the PII-free
    schema text and the semantic-layer notes (each built once, then cached), today's date,
-   and the period the data covers (`load_data_period`).
+   the period the data covers (`load_data_period`) and the time expressions found in the
+   question, resolved to exact ranges by `resolve_time_expressions`
+   (`app/pipeline/steps/time_parser.py`).
 4. **Draft** (`app/llm/base.py`, `app/llm/gemini.py`). `generator.generate(question,
    context)` fills the prompt template, calls the provider and parses its JSON answer into
    a `SQLDraft`. If the draft is a refusal, the pipeline raises the matching
    `QuestionRejectedError` subclass and no SQL runs. Otherwise the SQL is still untrusted
-   at this point. The service answers one message at a time and never asks back: when a
-   time expression is open ("Eylül", "bu ay"), the LLM picks the most recent matching
-   period and says so in `assumptions`.
+   at this point. The service answers one message at a time and never asks back: the LLM
+   uses the resolved ranges verbatim, and for an open time expression the parser does not
+   recognise it picks the most recent matching period and says so in `assumptions`.
 5. **Validate** (`app/pipeline/steps/sql_validator.py`). `validate_sql` parses the draft,
-   enforces the rules in section 4 and returns normalized SQL without comments.
+   enforces the rules in section 4 and returns normalized SQL without comments. Then
+   `check_periods_are_used` requires both bounds of every resolved period as literals in
+   that SQL; otherwise `LLMOutputError` (`502`), because an answer over the wrong period
+   is worse than no answer.
 6. **Execute** (`app/db/connection.py`). `execute_readonly_query` opens a fresh read-only
    connection, runs the validated SQL with a timeout and a row cap, then closes the
    connection.
 7. **Respond** (`app/api/v1/query.py`, `app/main.py`). `query` builds a `QueryResponse`
-   with the question, the executed SQL, the explanation, the `assumptions`, the columns,
+   with the question, the executed SQL, the explanation, the `assumptions` (code-written
+   period sentences first, then the LLM's), the columns,
    the rows, `row_count`, `truncated` and `elapsed_ms`. If any step raises an `AppError`, `handle_app_error` logs the
    `detail` and returns an `ErrorResponse` (`error_code`, `message`) with the error's
    status code.
@@ -108,12 +115,14 @@ sequenceDiagram
     C->>API: POST /api/v1/query {question}
     API->>API: QueryRequest validation (422 on failure)
     API->>P: question, generator, settings
-    P->>P: PromptContext (PII-free schema, semantic notes, today, data period)
+    P->>P: resolve_time_expressions(question, today)
+    P->>P: PromptContext (PII-free schema, semantic notes, today, data period, time ranges)
     P->>L: generate(question, context)
     L-->>P: SQLDraft (answer or refuse)
     Note over P: refuse → 400 RESTRICTED_DATA / WRITE_NOT_ALLOWED / OFF_TOPIC
     P->>V: draft.sql
     V-->>P: normalized SELECT
+    Note over P: SQL must use every resolved period → else 502 LLM_INVALID_OUTPUT
     P->>DB: SQL, timeout, max_rows
     DB-->>P: QueryResult
     P-->>API: TextToSQLResult
@@ -256,6 +265,9 @@ each reject writes on their own; neither depends on the other.
   - Single-message behaviour: the LLM refuses restricted-data, write and off-topic
     questions with a clear message, and states the assumptions it made (for example the
     period it chose for an open time expression).
+  - Deterministic time-expression parser (`app/pipeline/steps/time_parser.py`), Phase 2
+    item 3. Periods are computed in code from today's date, the assumption text comes from
+    code, and SQL that ignores a resolved period is rejected.
   - Text-to-SQL pipeline and `POST /api/v1/query`.
   - Error hierarchy and handler.
   - Unit and integration tests.
@@ -270,9 +282,9 @@ each reject writes on their own; neither depends on the other.
    Turkish business terms and synonyms, example questions and usage rules, added to the
    schema context. This improves accuracy without retrieval, and it is the material that
    Phase 3 retrieval searches.
-3. **Deterministic time-expression parser.** Expressions such as "geçen ay", "Eylül" or
-   "son 3 ay" become exact date ranges in code, and the assumption text comes from code.
-   Today the LLM applies the prompt's rule itself, which is less reliable.
+3. **Deterministic time-expression parser.** Done. Expressions such as "geçen ay", "Eylül"
+   or "son 3 ay" become exact date ranges in code, and the assumption text comes from code.
+   Explicit dates ("01.03.2025") and day ranges ("1–15 Mart") are still left to the LLM.
 4. **Rule-based guardrail.** Obvious off-topic questions, write intents and PII requests
    are rejected by keyword rules before the LLM is called, saving a call. The LLM's own
    refusal stays as the second check.

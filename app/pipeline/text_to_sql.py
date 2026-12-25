@@ -1,4 +1,4 @@
-"""Minimal text-to-SQL pipeline: draft (LLM) -> validate (AST) -> execute (read-only).
+"""Text-to-SQL pipeline: resolve periods -> draft (LLM) -> validate -> execute (read-only).
 
 Only the draft step is non-deterministic. Everything after it is plain code, and a
 failure at any step raises an AppError subclass that the API turns into a response.
@@ -23,6 +23,11 @@ from app.llm.base import PromptContext, RefusalReason, SQLGenerator
 from app.llm.schema_context import load_schema_context
 from app.llm.semantic_layer import load_semantic_context
 from app.pipeline.steps.sql_validator import validate_sql
+from app.pipeline.steps.time_parser import (
+    ResolvedPeriod,
+    coverage_note,
+    resolve_time_expressions,
+)
 
 REFUSAL_ERRORS: dict[RefusalReason, type[QuestionRejectedError]] = {
     "restricted_data": RestrictedDataRequestError,
@@ -59,16 +64,53 @@ def _data_period(db_path: Path, mtime_ns: int) -> tuple[date, date]:
     return date.fromisoformat(first), date.fromisoformat(last)
 
 
+def format_time_ranges(periods: list[ResolvedPeriod]) -> str:
+    """The prompt's list of resolved periods, or "none"."""
+    if not periods:
+        return "  (none)"
+    return "\n".join(
+        f'  - "{p.text}": start \'{p.start.isoformat()}\', '
+        f"end_exclusive '{p.end_exclusive.isoformat()}'"
+        for p in periods
+    )
+
+
+def period_assumptions(
+    periods: list[ResolvedPeriod], data_start: date, data_end: date, today: date
+) -> list[str]:
+    """Assumption sentences written by code: one per period, then a coverage note if any."""
+    sentences = [p.assumption for p in periods]
+    note = coverage_note(periods, data_start, data_end, today)
+    return [*sentences, note] if note else sentences
+
+
+def check_periods_are_used(sql: str, periods: list[ResolvedPeriod]) -> None:
+    """Reject SQL that does not filter on every resolved period's exact bounds.
+
+    A query over the wrong period would return a plausible but wrong number, which is
+    worse than no answer.
+    """
+    for p in periods:
+        bounds = (f"'{p.start.isoformat()}'", f"'{p.end_exclusive.isoformat()}'")
+        if not all(bound in sql for bound in bounds):
+            raise LLMOutputError(
+                f"SQL does not use the resolved period for {p.text!r}: {' and '.join(bounds)}"
+            )
+
+
 def run_text_to_sql(
     question: str, generator: SQLGenerator, settings: Settings, *, today: date | None = None
 ) -> TextToSQLResult:
+    today = today or date.today()
     data_start, data_end = load_data_period(settings.bank_db_path)
+    periods = resolve_time_expressions(question, today)
     context = PromptContext(
         schema=load_schema_context(),
         semantic=load_semantic_context(),
-        today=today or date.today(),
+        today=today,
         data_start=data_start,
         data_end=data_end,
+        time_ranges=format_time_ranges(periods),
     )
     draft = generator.generate(question, context)
 
@@ -80,6 +122,7 @@ def run_text_to_sql(
         raise LLMOutputError("Answer without SQL")
 
     sql = validate_sql(draft.sql)
+    check_periods_are_used(sql, periods)
     result = execute_readonly_query(
         settings.bank_db_path,
         sql,
@@ -90,6 +133,7 @@ def run_text_to_sql(
         question=question,
         sql=sql,
         explanation=draft.explanation,
-        assumptions=tuple(draft.assumptions),
+        assumptions=(*period_assumptions(periods, data_start, data_end, today),
+                     *draft.assumptions),
         result=result,
     )

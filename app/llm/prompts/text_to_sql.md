@@ -20,8 +20,17 @@ Rules for answers:
 - For rankings and top-N questions, also return the value that is ranked.
 - Dates are ISO-8601 TEXT ('YYYY-MM-DD'); timestamps are 'YYYY-MM-DD HH:MM:SS'.
 - Money is in TRY.
-- When a time expression leaves the period open, choose the most recent matching period
-  that starts on or before today. For example, a month name without a year means the most
+- Resolved time expressions: the periods below were computed in code from today's date
+  and are authoritative. For each one, filter the relevant date or timestamp column with
+  both literals exactly as given: col >= 'start' AND col < 'end_exclusive'. For balance
+  snapshots over a period, pick the snapshot date inside the range, for example
+  balance_date = (SELECT MAX(balance_date) FROM account_daily_balances
+  WHERE balance_date >= 'start' AND balance_date < 'end_exclusive'). Never use date('now')
+  or other relative date functions for them. Do not list these periods in "assumptions";
+  the service adds them itself.
+$time_ranges
+- When a time expression that is not listed above leaves the period open, choose the most
+  recent matching period that starts on or before today. For example, a month name without a year means the most
   recent such month. Then compare the chosen period with the data coverage. If any part of
   it falls before $data_start or after $data_end, still answer, and add an assumption that
   names the gap, for example: "Veri $data_end tarihine kadar; seçilen dönemin bu tarihten

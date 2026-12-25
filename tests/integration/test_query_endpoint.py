@@ -78,24 +78,86 @@ def test_question_is_answered_with_validated_sql(
     assert context.today == date.today()
 
 
+def answer_with(db_path: Path, draft: SQLDraft) -> FakeSQLGenerator:
+    fake = FakeSQLGenerator(draft=draft)
+    app.dependency_overrides[get_sql_generator] = lambda: fake
+    app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, bank_db_path=db_path)
+    return fake
+
+
 def test_assumptions_are_returned_with_the_answer(
     client: TestClient, db_path: Path
 ) -> None:
-    draft = SQLDraft(
+    answer_with(db_path, SQLDraft(
         decision="answer",
-        sql="SELECT COUNT(*) AS kredi_sayisi FROM loans WHERE disbursement_date LIKE '2025-03-%'",
-        explanation="Mart 2025'te kullandırılan kredileri sayar.",
-        assumptions=["Yıl belirtilmediği için Mart 2025 kullanıldı."],
-    )
-    app.dependency_overrides[get_sql_generator] = lambda: FakeSQLGenerator(draft=draft)
-    app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, bank_db_path=db_path)
+        sql="SELECT COUNT(*) AS kredi_sayisi FROM loans WHERE status != 'CANCELLED'",
+        explanation="İptal edilmemiş kredileri sayar.",
+        assumptions=["İptal edilen krediler hariç tutuldu."],
+    ))
 
-    response = client.post(URL, json={"question": "Mart ayında kaç kredi verildi?"})
+    response = client.post(URL, json={"question": "Kaç kredi kullandırıldı?"})
 
     assert response.status_code == 200
     body = response.json()
-    assert body["assumptions"] == ["Yıl belirtilmediği için Mart 2025 kullanıldı."]
+    assert body["assumptions"] == ["İptal edilen krediler hariç tutuldu."]
     assert body["columns"] == ["kredi_sayisi"]
+
+
+def test_resolved_period_is_sent_to_the_llm_and_stated_by_code(
+    client: TestClient, db_path: Path
+) -> None:
+    fake = answer_with(db_path, SQLDraft(
+        decision="answer",
+        sql="SELECT COUNT(*) AS kredi_sayisi FROM loans "
+            "WHERE disbursement_date >= '2025-03-01' AND disbursement_date < '2025-04-01'",
+        explanation="Mart 2025'te kullandırılan kredileri sayar.",
+        assumptions=["İptal edilen krediler de sayıldı."],
+    ))
+
+    response = client.post(URL, json={"question": "2025 Mart ayında kaç kredi verildi?"})
+
+    assert response.status_code == 200
+    assert response.json()["assumptions"] == [
+        "'2025 Mart' 2025-03-01 – 2025-03-31 olarak alındı.",
+        "İptal edilen krediler de sayıldı.",
+    ]
+    (_, context), = fake.calls
+    assert context.time_ranges == (
+        "  - \"2025 Mart\": start '2025-03-01', end_exclusive '2025-04-01'"
+    )
+
+
+def test_period_outside_the_data_is_noted(client: TestClient, db_path: Path) -> None:
+    answer_with(db_path, SQLDraft(
+        decision="answer",
+        sql="SELECT COUNT(*) AS kredi_sayisi FROM loans "
+            "WHERE disbursement_date >= '2024-01-01' AND disbursement_date < '2025-01-01'",
+        explanation="2024'te kullandırılan kredileri sayar.",
+    ))
+
+    response = client.post(URL, json={"question": "2024 yılında kaç kredi verildi?"})
+
+    assert response.status_code == 200
+    assert response.json()["assumptions"] == [
+        "'2024 yılında' 2024-01-01 – 2024-12-31 olarak alındı.",
+        "Veri 2025-01-01 – 2025-03-31 dönemini kapsıyor; "
+        "seçilen dönemin bu aralık dışındaki kısmı için kayıt yok.",
+    ]
+
+
+def test_sql_that_ignores_the_resolved_period_is_rejected(
+    client: TestClient, db_path: Path
+) -> None:
+    answer_with(db_path, SQLDraft(
+        decision="answer",
+        sql="SELECT COUNT(*) AS kredi_sayisi FROM loans WHERE disbursement_date LIKE '2025-02-%'",
+        explanation="Şubat 2025'te kullandırılan kredileri sayar.",
+    ))
+
+    response = client.post(URL, json={"question": "2025 Mart ayında kaç kredi verildi?"})
+
+    assert response.status_code == 502
+    assert response.json()["error_code"] == "LLM_INVALID_OUTPUT"
 
 
 @pytest.mark.parametrize(("reason", "error_code", "message"), [

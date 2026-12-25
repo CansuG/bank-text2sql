@@ -14,7 +14,7 @@ How it works, the safety layers and the key design decisions: [docs/architecture
       and `POST /api/v1/query` are done.
 - [ ] Phase 2 – Smart pipeline: selectable LLM providers (Gemini done; Anthropic, OpenAI and
       others next), refusals and stated assumptions (done), semantic layer and schema docs
-      (done), time parser, rule-based guardrail, audit logging
+      (done), time parser (done), rule-based guardrail, audit logging
 - [ ] Phase 3 – Evaluation set, then schema RAG measured against it
 - [ ] Phase 4 – Productionization: Docker, CI, drop the unused `httpx` dev dependency.
       MCP interface: expose the existing text-to-SQL pipeline as one read-only MCP tool,
@@ -66,8 +66,10 @@ endpoint answers `503 LLM_NOT_CONFIGURED`.
 Each question, today's date, the data period and the schema (without PII columns) are sent
 to the provider. Query results are not.
 
-The service answers one message at a time. When a question leaves the period open, the
-answer uses the most recent matching period and lists that choice in `assumptions`.
+The service answers one message at a time. Time expressions such as "son 3 ay", "geçen ay",
+"Eylül" or "2025" are turned into exact date ranges in code, anchored to today ("son N ay"
+is a rolling window ending today), and each chosen range is listed in `assumptions`. A
+generated query that does not use those ranges is rejected with `502 LLM_INVALID_OUTPUT`.
 Requests for personal data, requests to change data and off-topic questions are refused
 with `400` and one of `RESTRICTED_DATA`, `WRITE_NOT_ALLOWED` or `OFF_TOPIC`.
 
