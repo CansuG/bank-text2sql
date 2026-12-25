@@ -1,0 +1,94 @@
+"""Append-only audit trail of text-to-SQL requests, in its own SQLite file.
+
+One row per request to POST /api/v1/query: answered, refused or failed. Result rows are
+never stored, only their count. Long digit runs in the question (national ID and tax
+numbers) are masked before anything is written.
+
+The bank database stays read-only; the audit trail lives at AUDIT_DB_PATH. A failed write
+raises AuditUnavailableError: without an audit record the service gives no answer.
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from dataclasses import astuple, dataclass, fields
+from pathlib import Path
+
+from app.core.exceptions import AuditUnavailableError
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS query_audit (
+    id             INTEGER PRIMARY KEY,
+    request_id     TEXT NOT NULL,
+    ts             TEXT NOT NULL,          -- UTC, ISO-8601
+    question       TEXT NOT NULL,          -- with identifiers masked
+    outcome        TEXT NOT NULL CHECK (outcome IN ('answered', 'refused', 'failed')),
+    error_code     TEXT,
+    guardrail_rule TEXT,
+    periods        TEXT,                   -- JSON list of resolved periods
+    llm_provider   TEXT,
+    llm_model      TEXT,
+    draft_sql      TEXT,                   -- raw LLM SQL, also when it was rejected
+    executed_sql   TEXT,                   -- validated SQL sent to the database
+    row_count      INTEGER,
+    truncated      INTEGER,
+    llm_ms         REAL,
+    sql_ms         REAL,
+    total_ms       REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_query_audit_ts ON query_audit (ts);
+CREATE INDEX IF NOT EXISTS idx_query_audit_request ON query_audit (request_id);
+"""
+
+# 10 digits: tax number (VKN); 11 digits: national ID (TCKN). Amounts and years are shorter.
+_IDENTIFIER = re.compile(r"(?<!\d)\d{10,11}(?!\d)")
+MASK = "[MASKED]"
+
+
+@dataclass(frozen=True)
+class AuditRecord:
+    request_id: str
+    ts: str
+    question: str
+    outcome: str
+    error_code: str | None
+    guardrail_rule: str | None
+    periods: str | None
+    llm_provider: str | None
+    llm_model: str | None
+    draft_sql: str | None
+    executed_sql: str | None
+    row_count: int | None
+    truncated: bool | None
+    llm_ms: float | None
+    sql_ms: float | None
+    total_ms: float
+
+
+def mask_identifiers(text: str) -> str:
+    return _IDENTIFIER.sub(MASK, text)
+
+
+_COLUMNS = [f.name for f in fields(AuditRecord)]
+_INSERT = (f"INSERT INTO query_audit ({', '.join(_COLUMNS)}) "
+           f"VALUES ({', '.join('?' for _ in _COLUMNS)})")
+
+
+def write_audit_record(db_path: Path, record: AuditRecord) -> None:
+    """Append one record, or raise AuditUnavailableError."""
+    values = list(astuple(record))
+    values[_COLUMNS.index("question")] = mask_identifiers(record.question)
+    try:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        # The timeout is SQLite's busy timeout: requests run in parallel worker threads.
+        conn = sqlite3.connect(db_path, timeout=5.0)
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.executescript(SCHEMA)
+            with conn:
+                conn.execute(_INSERT, values)
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError) as exc:
+        raise AuditUnavailableError(f"audit write to {db_path} failed: {exc}") from exc

@@ -54,6 +54,16 @@ class LLMOutputError(AppError):
     user_message = "Soru için geçerli bir sorgu üretilemedi. Lütfen farklı ifade etmeyi deneyin."
 
 
+class AuditUnavailableError(AppError):
+    """The audit record could not be written. No audit record, no answer."""
+
+    status_code = 503
+    error_code = "AUDIT_UNAVAILABLE"
+    user_message = (
+        "İşlem kaydı yazılamadığı için yanıt verilemiyor. Lütfen daha sonra tekrar deneyin."
+    )
+
+
 class LLMNotConfiguredError(AppError):
     """No LLM client is configured for this deployment."""
 

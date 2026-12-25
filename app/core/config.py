@@ -5,6 +5,7 @@ See .env.example for the full list. Secrets such as LLM_API_KEY are never hardco
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -21,7 +22,8 @@ class Settings(BaseSettings):
     bank_db_path: Path = Path("data/generated/bank.db")
     audit_db_path: Path = Path("data/generated/audit.db")
 
-    log_level: str = "INFO"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    log_format: Literal["console", "json"] = "console"
     sql_timeout_seconds: float = Field(default=5.0, gt=0)
     sql_max_rows: int = Field(default=1000, gt=0)
 

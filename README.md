@@ -14,7 +14,7 @@ How it works, the safety layers and the key design decisions: [docs/architecture
       and `POST /api/v1/query` are done.
 - [ ] Phase 2 – Smart pipeline: selectable LLM providers (Gemini done; Anthropic, OpenAI and
       others next), refusals and stated assumptions (done), semantic layer and schema docs
-      (done), time parser (done), rule-based guardrail (done), audit logging
+      (done), time parser (done), rule-based guardrail (done), audit logging (done)
 - [ ] Phase 3 – Evaluation set, then schema RAG measured against it
 - [ ] Phase 4 – Productionization: Docker, CI, drop the unused `httpx` dev dependency.
       MCP interface: expose the existing text-to-SQL pipeline as one read-only MCP tool,
@@ -30,9 +30,8 @@ Details: [Status and roadmap](docs/architecture.md#6-status-and-roadmap).
   SELECT, column reads and function calls, and a recursive CTE needs the `SQLITE_RECURSIVE`
   action. This is deliberate: unbounded recursion is a cheap way to burn CPU. Plain
   (non-recursive) CTEs work.
-- Unhandled errors: only `AppError` subclasses are turned into the JSON error format.
-  Any other exception returns a plain-text `500 Internal Server Error` (no internals leak).
-  No test covers this path yet.
+- Requests rejected before the endpoint runs (`422` validation errors, `503
+  LLM_NOT_CONFIGURED`) leave no audit row. The audit database is never rotated or pruned.
 
 ## Getting started
 
@@ -73,6 +72,13 @@ generated query that does not use those ranges is rejected with `502 LLM_INVALID
 Requests for personal data, requests to change data and off-topic questions are refused
 with `400` and one of `RESTRICTED_DATA`, `WRITE_NOT_ALLOWED` or `OFF_TOPIC`. Obvious cases
 are caught by keyword rules before the LLM is called; the rest by the LLM itself.
+
+Every query request is recorded in the audit database (`AUDIT_DB_PATH`, default
+`data/generated/audit.db`): the question with 10–11 digit numbers masked, the outcome, the
+generated and executed SQL, the row count and timings, never the result rows. If the
+record cannot be written, the answer is withheld with `503 AUDIT_UNAVAILABLE`. Each
+response carries an `X-Request-ID` header that matches its audit row and log lines. Logs
+never contain the question; `LOG_FORMAT=json` switches them to one JSON object per line.
 
 ```bash
 curl -s http://127.0.0.1:8000/api/v1/query -H 'Content-Type: application/json' \

@@ -25,11 +25,19 @@ What leaves the process: for each question, the question text and the PII-free s
 context are sent to the configured provider. No rows, no query results and no PII columns
 are sent.
 
+What is kept: every request to `POST /api/v1/query` leaves one row in a separate audit
+database (`AUDIT_DB_PATH`) with the question (10–11 digit numbers masked), the outcome, the
+LLM's raw SQL, the executed SQL, the row count and timings. Result rows are never stored.
+Log lines carry a request id but not the question.
+
 ## 2. Components
 
 | Component | File(s) | Responsibility |
 |---|---|---|
-| API layer | `app/main.py`, `app/api/v1/query.py` | FastAPI app, `POST /api/v1/query` (`query`), `GET /health`, and the `AppError` handler (`handle_app_error`). Dependencies `get_sql_generator` and `get_settings` can be overridden in tests. |
+| API layer | `app/main.py`, `app/api/v1/query.py` | FastAPI app, `POST /api/v1/query` (`query`: runs the pipeline with a `QueryTrace`, then logs `query_completed` and writes the audit record for answers and errors alike), `GET /health`, and the `AppError` handler (`handle_app_error`). Dependencies `get_sql_generator` and `get_settings` can be overridden in tests. |
+| Request context | `request_context` middleware in `app/main.py` | Gives each request a UUID (`request.state.request_id`, bound to structlog context vars, returned as `X-Request-ID`). Turns any exception that is not an `AppError` into `500 INTERNAL_ERROR` in the JSON error format; the traceback goes to the log only. |
+| Logging | `app/core/logging.py` | `configure_logging`: structlog with context vars (request id), log level, UTC ISO timestamps, and `console` or `json` output (`LOG_LEVEL`, `LOG_FORMAT`). Called once in `app/main.py`. |
+| Audit trail | `app/audit/store.py` | `AuditRecord` and `write_audit_record`: one append-only row per query request in the SQLite file at `AUDIT_DB_PATH` (table `query_audit`, WAL mode, busy timeout). `mask_identifiers` replaces 10–11 digit numbers in the question with `[MASKED]`. A failed write raises `AuditUnavailableError` (`503 AUDIT_UNAVAILABLE`). |
 | Request/response models | `app/schemas/query.py` | `QueryRequest`, `QueryResponse`, `ErrorResponse`. |
 | Config | `app/core/config.py` | `Settings` (pydantic-settings, reads environment and `.env`; template in `.env.example`); `get_settings` is cached. The API key is a `SecretStr` and has no default value. |
 | Error hierarchy | `app/core/exceptions.py` | `AppError` and subclasses. Each class carries an HTTP status, an `error_code` and a Turkish `user_message`. The `detail` text is for logs only. |
@@ -44,7 +52,7 @@ are sent.
 | Prompt template | `app/llm/prompts/text_to_sql.md` | Provider-agnostic prompt with `$schema`, `$semantic`, `$today`, `$data_start`, `$data_end`, `$time_ranges` and `$question` placeholders. Holds the refusal rules, the rule for resolved time ranges (use both bounds as literals, `col >= 'start' AND col < 'end_exclusive'`, no `date('now')`), the fallback rule for open time expressions the parser does not recognise (most recent matching period, gaps in the data named in the assumptions) and the output rules (Turkish explanation, column aliases). |
 | Schema context | `app/llm/schema_context.py` | `build_schema_context` / `load_schema_context`: the schema text the LLM sees, derived from `app/db/schema.sql` with PII columns removed. |
 | Semantic layer | `semantic_layer/tables/<table>.toml`, `app/llm/semantic_layer.py` | One TOML file per table (read with the standard-library `tomllib`): description, Turkish business terms, column notes, the Turkish meaning of coded values, usage rules and example questions with SQL. `load_semantic_layer` parses each file into `TableDoc` and checks it against `app/db/schema.sql`, raising `SemanticLayerError` (see section 4, item 8); every schema table needs a doc. `render_semantic_context` turns the docs into prompt text; `load_semantic_context` caches it. |
-| Pipeline | `app/pipeline/text_to_sql.py` | `run_text_to_sql`: run the guardrail, resolve time expressions, build the prompt context, draft, turn a refusal into its error (`REFUSAL_ERRORS`), validate, check that the SQL uses every resolved period (`check_periods_are_used`), then execute. Code-written period assumptions come first in the result, the LLM's follow. Returns `TextToSQLResult`. `load_data_period` reads the first and last balance date (cached per file and modification time). |
+| Pipeline | `app/pipeline/text_to_sql.py` | `run_text_to_sql`: run the guardrail, resolve time expressions, build the prompt context, draft, turn a refusal into its error (`REFUSAL_ERRORS`), validate, check that the SQL uses every resolved period (`check_periods_are_used`), then execute. `QueryTrace` records what each step did (guardrail rule, periods, raw and executed SQL, LLM and SQL timings) for the audit trail, also when a step raises. Code-written period assumptions come first in the result, the LLM's follow. Returns `TextToSQLResult`. `load_data_period` reads the first and last balance date (cached per file and modification time). |
 | Database schema | `app/db/schema.sql` | Tables, CHECK constraints and indexes for the synthetic bank. |
 | Synthetic data generator | `scripts/generate_data.py` | `build_database` and `GeneratorConfig` (seeded, reproducible), plus a post-generation `validate` step. Defaults: 4,500 individual and 500 corporate customers, 2023-01-01 to yesterday (same seed and `end` give the same database). Rows are written in batches of accounts, so memory stays flat. The CLI (`--start`, `--end`, `--individuals`, `--corporates`) writes to `data/generated/bank.db` by default; this folder is gitignored. |
 | Test double | `tests/fakes.py` | `FakeSQLGenerator`: returns a fixed SQL string and records its calls. Application code never imports it. |
@@ -73,6 +81,8 @@ safety layers in section 4 still block unsafe SQL.
 1. **Request validation** (`app/schemas/query.py`). FastAPI parses the body into
    `QueryRequest`. The question is whitespace-stripped and must be 1–500 characters;
    unknown fields are rejected. A failure returns FastAPI's default `422` response.
+   Before that, the `request_context` middleware gives the request an id, which every log
+   line and the audit row carry and which the response returns as `X-Request-ID`.
 2. **Dependencies** (`app/api/v1/query.py`, `app/core/config.py`). `get_sql_generator`
    provides the `SQLGenerator` through `build_sql_generator` (`app/llm/factory.py`), or
    raises `LLMNotConfiguredError`. `get_settings` provides `Settings`.
@@ -105,7 +115,11 @@ safety layers in section 4 still block unsafe SQL.
    period sentences first, then the LLM's), the columns,
    the rows, `row_count`, `truncated` and `elapsed_ms`. If any step raises an `AppError`, `handle_app_error` logs the
    `detail` and returns an `ErrorResponse` (`error_code`, `message`) with the error's
-   status code.
+   status code. Any other exception becomes `500 INTERNAL_ERROR` in the same format
+   (`request_context`).
+9. **Audit** (`app/api/v1/query.py`, `app/audit/store.py`). Whatever the outcome, `query`
+   logs one `query_completed` line and writes one `query_audit` row. If that write fails,
+   the answer is replaced by `503 AUDIT_UNAVAILABLE`: no audit record, no answer.
 
 ```mermaid
 sequenceDiagram
@@ -133,6 +147,7 @@ sequenceDiagram
     P->>DB: SQL, timeout, max_rows
     DB-->>P: QueryResult
     P-->>API: TextToSQLResult
+    API->>API: write_audit_record (fail → 503 AUDIT_UNAVAILABLE)
     API-->>C: 200 QueryResponse
     Note over P,H: Any AppError from these steps
     H-->>C: ErrorResponse {error_code, message}
@@ -233,12 +248,15 @@ each reject writes on their own; neither depends on the other.
     - *Blocks:* leaking SQLite messages, file paths or other internals to the user.
       `AppError.detail` is logged with structlog; the response carries only `error_code`
       and the Turkish `user_message`.
-    - *Where:* `handle_app_error` in `app/main.py`, and the `AppError` classes in
+    - *Where:* `handle_app_error` and `request_context` in `app/main.py`, and the `AppError` classes in
       `app/core/exceptions.py`.
     - *Tests:* `test_llm_generated_pii_query_is_rejected_without_leaking_details`,
       `test_missing_database_returns_unavailable_without_leaking_path`
-      (`tests/integration/test_query_endpoint.py`).
-    - Errors that are not an `AppError` are not covered; see Known limitations.
+      (`tests/integration/test_query_endpoint.py`);
+      `test_unexpected_error_returns_json_and_is_recorded`
+      (`tests/integration/test_audit_trail.py`).
+    - Errors that are not an `AppError` are caught by the `request_context` middleware and
+      returned as `500 INTERNAL_ERROR` with the generic message; the traceback is logged.
 
 ## 5. Key decisions
 
@@ -265,6 +283,13 @@ each reject writes on their own; neither depends on the other.
   server. Switching later only touches `app/llm/gemini.py`. Temperature is left at the
   model default, as Google recommends for Gemini 3 models; the JSON schema and the SQL
   validator keep the output in shape.
+- **No audit record, no answer.** The audit write happens after the query runs; if it
+  fails, the user gets `503 AUDIT_UNAVAILABLE` instead of the result. A gap in the audit
+  trail is worse for a bank than a short outage. The audit file is separate from the bank
+  database, which stays read-only.
+- **Questions go to the audit trail, not to the logs.** Logs usually end up in shared log
+  systems, and a question can contain personal data. Logs carry the request id, which
+  finds the audit row.
 - **`WITH RECURSIVE` is rejected.** The authorizer does not allow the `SQLITE_RECURSIVE`
   action, because unbounded recursion is a cheap way to burn CPU. Plain CTEs are allowed.
 
@@ -290,6 +315,9 @@ each reject writes on their own; neither depends on the other.
     code, and SQL that ignores a resolved period is rejected.
   - Rule-based guardrail (`app/pipeline/steps/guardrail.py`), Phase 2 item 4. Obvious
     write, personal-data and off-topic questions are refused before the LLM call.
+  - Audit trail, structlog configuration and request ids, Phase 2 item 5. Every query
+    request is recorded in `AUDIT_DB_PATH`; non-`AppError` exceptions return the JSON
+    error format.
   - Text-to-SQL pipeline and `POST /api/v1/query`.
   - Error hierarchy and handler.
   - Unit and integration tests.
@@ -311,10 +339,13 @@ each reject writes on their own; neither depends on the other.
    requests are rejected by keyword rules before the LLM is called, saving a call. The
    LLM's own refusal stays as the second check. Counting guardrail refusals is part of
    item 5.
-5. **Audit logging and structlog configuration.** Each question, the generated SQL and the
-   outcome are recorded in `AUDIT_DB_PATH` (in config but unused today). structlog runs
-   with its defaults today. Exceptions that are not `AppError` are also mapped to the JSON
-   error format (see Known limitations).
+5. **Audit logging and structlog configuration.** Done. Each question (identifiers
+   masked), the raw and executed SQL and the outcome are recorded in `AUDIT_DB_PATH`.
+   structlog adds request ids, levels and timestamps (`LOG_FORMAT=console|json`).
+   Exceptions that are not `AppError` are mapped to the JSON error format. Not covered:
+   requests that fail before the endpoint body runs (`422` validation errors and
+   `503 LLM_NOT_CONFIGURED` from the dependency) leave no audit row; audit retention and
+   rotation are left to Phase 4.
 
 **Planned (Phase 3): Evaluation, then schema RAG**
 

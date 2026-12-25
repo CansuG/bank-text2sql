@@ -4,7 +4,8 @@ Only the draft step is non-deterministic. Everything after it is plain code, and
 failure at any step raises an AppError subclass that the API turns into a response.
 """
 
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
@@ -44,6 +45,25 @@ class TextToSQLResult:
     explanation: str
     assumptions: tuple[str, ...]
     result: QueryResult
+
+
+@dataclass
+class QueryTrace:
+    """What the pipeline did, filled in step by step for the audit trail.
+
+    Filled even when a step raises, so a failed request is recorded up to that step.
+    """
+
+    guardrail_rule: str | None = None
+    periods: list[ResolvedPeriod] = field(default_factory=list)
+    draft_sql: str | None = None  # raw LLM SQL, before validation
+    executed_sql: str | None = None  # validated SQL sent to the database
+    llm_ms: float | None = None
+    sql_ms: float | None = None
+
+
+def _elapsed_ms(started: float) -> float:
+    return round((time.perf_counter() - started) * 1000, 1)
 
 
 def load_data_period(db_path: Path) -> tuple[date, date]:
@@ -100,16 +120,24 @@ def check_periods_are_used(sql: str, periods: list[ResolvedPeriod]) -> None:
 
 
 def run_text_to_sql(
-    question: str, generator: SQLGenerator, settings: Settings, *, today: date | None = None
+    question: str,
+    generator: SQLGenerator,
+    settings: Settings,
+    *,
+    today: date | None = None,
+    trace: QueryTrace | None = None,
 ) -> TextToSQLResult:
+    trace = trace if trace is not None else QueryTrace()
     # Obvious refusals end here: no database read, no LLM call. Same errors as an LLM refusal.
     hit = check_question(question)
     if hit is not None:
+        trace.guardrail_rule = hit.rule
         raise REFUSAL_ERRORS[hit.reason](f"guardrail: {hit.reason} ({hit.rule})")
 
     today = today or date.today()
     data_start, data_end = load_data_period(settings.bank_db_path)
     periods = resolve_time_expressions(question, today)
+    trace.periods = periods
     context = PromptContext(
         schema=load_schema_context(),
         semantic=load_semantic_context(),
@@ -118,7 +146,11 @@ def run_text_to_sql(
         data_end=data_end,
         time_ranges=format_time_ranges(periods),
     )
-    draft = generator.generate(question, context)
+    started = time.perf_counter()
+    try:
+        draft = generator.generate(question, context)
+    finally:
+        trace.llm_ms = _elapsed_ms(started)
 
     if draft.decision == "refuse":
         assert draft.refusal_reason is not None  # guaranteed by SQLDraft's validator
@@ -127,14 +159,20 @@ def run_text_to_sql(
     if draft.sql is None:  # unreachable: SQLDraft requires sql for answers
         raise LLMOutputError("Answer without SQL")
 
+    trace.draft_sql = draft.sql
     sql = validate_sql(draft.sql)
     check_periods_are_used(sql, periods)
-    result = execute_readonly_query(
-        settings.bank_db_path,
-        sql,
-        timeout_seconds=settings.sql_timeout_seconds,
-        max_rows=settings.sql_max_rows,
-    )
+    trace.executed_sql = sql
+    started = time.perf_counter()
+    try:
+        result = execute_readonly_query(
+            settings.bank_db_path,
+            sql,
+            timeout_seconds=settings.sql_timeout_seconds,
+            max_rows=settings.sql_max_rows,
+        )
+    finally:
+        trace.sql_ms = _elapsed_ms(started)
     return TextToSQLResult(
         question=question,
         sql=sql,
