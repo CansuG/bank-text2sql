@@ -2,14 +2,17 @@
 
 import hashlib
 import sqlite3
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
 
+import scripts.generate_data as generate_data
 from scripts.generate_data import GeneratorConfig, build_database, validate
 
-SMALL = GeneratorConfig(seed=7, n_individual=60, n_corporate=12, end=date(2025, 3, 31))
+SMALL = GeneratorConfig(
+    seed=7, n_individual=60, n_corporate=12, start=date(2025, 1, 1), end=date(2025, 3, 31)
+)
 
 
 def table_fingerprint(db_path: Path) -> str:
@@ -37,6 +40,26 @@ def test_same_seed_produces_identical_database(tmp_path: Path) -> None:
     build_database(second, SMALL)
 
     assert table_fingerprint(first) == table_fingerprint(second)
+
+
+def test_batch_size_does_not_change_the_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = tmp_path / "a.db", tmp_path / "b.db"
+    build_database(first, SMALL)
+    monkeypatch.setattr(generate_data, "INSERT_BATCH_ACCOUNTS", 7)
+    build_database(second, SMALL)
+
+    assert table_fingerprint(first) == table_fingerprint(second)
+
+
+def test_period_ends_yesterday_by_default() -> None:
+    assert GeneratorConfig().end == date.today() - timedelta(days=1)
+
+
+def test_period_must_be_longer_than_30_days() -> None:
+    with pytest.raises(ValueError, match="longer than 30 days"):
+        GeneratorConfig(start=date(2025, 1, 1), end=date(2025, 1, 31))
 
 
 def test_corporate_balances_are_higher_than_individual(tmp_path: Path) -> None:

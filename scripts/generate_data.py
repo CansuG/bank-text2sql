@@ -3,6 +3,7 @@
 Usage:
     uv run python -m scripts.generate_data
     uv run python -m scripts.generate_data --db-path data/generated/bank.db --seed 42 --force
+    uv run python -m scripts.generate_data --start 2023-01-01 --end 2026-12-25 --force
 
 Design notes:
     * Money amounts are log-normal (positive, right-skewed), parameterised per segment.
@@ -10,7 +11,10 @@ Design notes:
       balance(t) - balance(t-1) always equals the net flow of day t.
     * Cross-table rules that CHECK constraints cannot express are verified by
       `validate()` after generation; a database with violations is never written.
-    * Everything is driven by one seed: same seed, same database.
+    * Everything is driven by one seed and the period: same seed and same `end`, same
+      database. `end` defaults to yesterday (data is complete up to the previous day), so
+      a run on another day without `--end` produces a longer database.
+    * Rows are written in batches of accounts, so memory stays flat as the data grows.
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -35,18 +39,28 @@ TXN_SIGMA = 0.8
 # Mean of a log-normal is median * exp(sigma^2 / 2); used to hit target monthly volumes.
 TXN_MEAN_FACTOR = float(np.exp(TXN_SIGMA**2 / 2))
 OUTFLOW_TO_INFLOW_RATIO = 0.97  # balances drift slightly upwards over time
+INSERT_BATCH_ACCOUNTS = 200  # accounts simulated before their rows are written
 
 
 # --------------------------------------------------------------------------- config
 
 
+def yesterday() -> date:
+    return date.today() - timedelta(days=1)
+
+
 @dataclass(frozen=True)
 class GeneratorConfig:
     seed: int = 42
-    n_individual: int = 2_000
-    n_corporate: int = 200
-    start: date = date(2025, 1, 1)
-    end: date = date(2026, 9, 30)
+    n_individual: int = 4_500
+    n_corporate: int = 500
+    start: date = date(2023, 1, 1)
+    end: date = field(default_factory=yesterday)
+
+    def __post_init__(self) -> None:
+        # New customers onboard up to 30 days before `end`, so the window must be longer.
+        if (self.end - self.start).days <= 30:
+            raise ValueError(f"period {self.start}..{self.end} must be longer than 30 days")
 
 
 @dataclass(frozen=True)
@@ -501,18 +515,13 @@ def build_database(
 
     customers, customer_rows = generate_customers(rng, fake, config)
     accounts = generate_accounts(rng, customers, config)
-    balance_rows: list[tuple[object, ...]] = []
-    txn_rows: list[tuple[object, ...]] = []
-    for account in accounts:
-        balances, txns = simulate_account(rng, account, config)
-        balance_rows.extend(balances)
-        txn_rows.extend(txns)
-    loan_rows = generate_loans(rng, customers, config)
 
     db_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = db_path.with_name(db_path.name + ".tmp")
     tmp_path.unlink(missing_ok=True)
 
+    counts = {"customers": len(customer_rows), "accounts": len(accounts),
+              "account_daily_balances": 0, "transactions": 0, "loans": 0}
     conn = sqlite3.connect(tmp_path)
     try:
         conn.execute("PRAGMA foreign_keys = ON")
@@ -533,13 +542,28 @@ def build_database(
                   "CLOSED" if a.close_date else "ACTIVE")
                  for a in accounts],
             )
-            conn.executemany("INSERT INTO account_daily_balances VALUES (?, ?, ?)", balance_rows)
-            conn.executemany(
-                "INSERT INTO transactions (account_id, txn_ts, txn_type, channel, amount) "
-                "VALUES (?, ?, ?, ?, ?)",
-                txn_rows,
-            )
+            # Accounts are simulated in their original order, so the random stream (and
+            # therefore the database) does not depend on the batch size.
+            for lo in range(0, len(accounts), INSERT_BATCH_ACCOUNTS):
+                balance_rows: list[tuple[object, ...]] = []
+                txn_rows: list[tuple[object, ...]] = []
+                for account in accounts[lo:lo + INSERT_BATCH_ACCOUNTS]:
+                    balances, txns = simulate_account(rng, account, config)
+                    balance_rows.extend(balances)
+                    txn_rows.extend(txns)
+                conn.executemany("INSERT INTO account_daily_balances VALUES (?, ?, ?)",
+                                 balance_rows)
+                conn.executemany(
+                    "INSERT INTO transactions (account_id, txn_ts, txn_type, channel, amount) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    txn_rows,
+                )
+                counts["account_daily_balances"] += len(balance_rows)
+                counts["transactions"] += len(txn_rows)
+
+            loan_rows = generate_loans(rng, customers, config)
             conn.executemany("INSERT INTO loans VALUES (?, ?, ?, ?, ?, ?, ?, ?)", loan_rows)
+            counts["loans"] = len(loan_rows)
 
         violations = validate(conn)
     finally:
@@ -550,24 +574,30 @@ def build_database(
         raise ValueError(f"Generated data failed validation: {violations}")
 
     tmp_path.replace(db_path)  # atomic: readers never see a half-written database
-    return {
-        "customers": len(customer_rows),
-        "accounts": len(accounts),
-        "account_daily_balances": len(balance_rows),
-        "transactions": len(txn_rows),
-        "loans": len(loan_rows),
-    }
+    return counts
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--db-path", type=Path, default=DEFAULT_DB_PATH)
     parser.add_argument("--seed", type=int, default=GeneratorConfig.seed)
+    parser.add_argument("--start", type=date.fromisoformat, default=GeneratorConfig.start,
+                        help="first day of the data (YYYY-MM-DD)")
+    parser.add_argument("--end", type=date.fromisoformat, default=None,
+                        help="last day of the data (YYYY-MM-DD); default: yesterday")
+    parser.add_argument("--individuals", type=int, default=GeneratorConfig.n_individual)
+    parser.add_argument("--corporates", type=int, default=GeneratorConfig.n_corporate)
     parser.add_argument("--force", action="store_true", help="overwrite an existing database")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    counts = build_database(args.db_path, GeneratorConfig(seed=args.seed), force=args.force)
+    config = GeneratorConfig(
+        seed=args.seed, n_individual=args.individuals, n_corporate=args.corporates,
+        start=args.start, end=args.end or yesterday(),
+    )
+    logger.info("seed %d, period %s..%s, %d individual + %d corporate customers",
+                config.seed, config.start, config.end, config.n_individual, config.n_corporate)
+    counts = build_database(args.db_path, config, force=args.force)
     for table, count in counts.items():
         logger.info("%-24s %10s rows", table, f"{count:,}")
     logger.info("written to %s", args.db_path)

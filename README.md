@@ -42,7 +42,8 @@ Requires [uv](https://docs.astral.sh/uv/).
 uv sync                        # install the exact locked environment
 cp .env.example .env           # then set LLM_MODEL and LLM_API_KEY (see below)
 
-# synthetic database (~1 min, written to data/generated/bank.db)
+# synthetic database: 5,000 customers, 2023-01-01 to yesterday
+# (~7 min, ~1.2 GB, written to data/generated/bank.db; --force overwrites)
 uv run python -m scripts.generate_data
 
 uv run pytest                  # tests
