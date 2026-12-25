@@ -14,7 +14,7 @@ How it works, the safety layers and the key design decisions: [docs/architecture
       and `POST /api/v1/query` are done.
 - [ ] Phase 2 – Smart pipeline: selectable LLM providers (Gemini done; Anthropic, OpenAI and
       others next), refusals and stated assumptions (done), semantic layer and schema docs
-      (done), time parser (done), rule-based guardrail, audit logging
+      (done), time parser (done), rule-based guardrail (done), audit logging
 - [ ] Phase 3 – Evaluation set, then schema RAG measured against it
 - [ ] Phase 4 – Productionization: Docker, CI, drop the unused `httpx` dev dependency.
       MCP interface: expose the existing text-to-SQL pipeline as one read-only MCP tool,
@@ -71,7 +71,8 @@ The service answers one message at a time. Time expressions such as "son 3 ay", 
 is a rolling window ending today), and each chosen range is listed in `assumptions`. A
 generated query that does not use those ranges is rejected with `502 LLM_INVALID_OUTPUT`.
 Requests for personal data, requests to change data and off-topic questions are refused
-with `400` and one of `RESTRICTED_DATA`, `WRITE_NOT_ALLOWED` or `OFF_TOPIC`.
+with `400` and one of `RESTRICTED_DATA`, `WRITE_NOT_ALLOWED` or `OFF_TOPIC`. Obvious cases
+are caught by keyword rules before the LLM is called; the rest by the LLM itself.
 
 ```bash
 curl -s http://127.0.0.1:8000/api/v1/query -H 'Content-Type: application/json' \

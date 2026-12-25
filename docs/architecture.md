@@ -33,6 +33,8 @@ are sent.
 | Request/response models | `app/schemas/query.py` | `QueryRequest`, `QueryResponse`, `ErrorResponse`. |
 | Config | `app/core/config.py` | `Settings` (pydantic-settings, reads environment and `.env`; template in `.env.example`); `get_settings` is cached. The API key is a `SecretStr` and has no default value. |
 | Error hierarchy | `app/core/exceptions.py` | `AppError` and subclasses. Each class carries an HTTP status, an `error_code` and a Turkish `user_message`. The `detail` text is for logs only. |
+| Guardrail | `app/pipeline/steps/guardrail.py` | `check_question`: narrow keyword rules that refuse obvious write, personal-data and off-topic questions before the LLM call (`GuardrailHit`: a `RefusalReason` and the rule name). See section 4, item 2. |
+| Turkish text helpers | `app/core/text.py` | `normalize` (Turkish lowercasing that keeps character positions) and `TURKISH_LETTER`, shared by the guardrail and the time parser. |
 | Time parser | `app/pipeline/steps/time_parser.py` | `resolve_time_expressions`: turns Turkish time expressions ("son 3 ay", "geçen ay", "Eylül", "Eylül 2025", "2025", "3. çeyrek 2025", "bugün", "dün") into exact `ResolvedPeriod` ranges anchored to today. "son N gün/hafta/ay/yıl" is a rolling window ending today; a running period ends today; a month or quarter without a year is the most recent one that has started. Each period carries its Turkish `assumption` sentence; `coverage_note` adds one note when a period reaches outside the data (missing only today is not reported, since the data ends yesterday). Unrecognised expressions are left to the LLM. |
 | SQL validator | `app/pipeline/steps/sql_validator.py` | `validate_sql`: checks the sqlglot AST and returns SQL regenerated from that AST. |
 | Read-only connection | `app/db/connection.py` | `open_readonly`, `execute_readonly_query`, `QueryResult`, the authorizer (`_authorizer`), error mapping (`_classify`) and `PII_COLUMNS`. |
@@ -41,8 +43,8 @@ are sent.
 | Gemini provider | `app/llm/gemini.py` | `GeminiSQLGenerator` (Google Gen AI SDK, `models.generate_content`). Asks for JSON matching `SQLDraft`'s JSON schema, parses the answer with `parse_sql_draft`, and maps SDK and network errors to `LLMUnavailableError`. `build_gemini_generator` caches one client per configuration. |
 | Prompt template | `app/llm/prompts/text_to_sql.md` | Provider-agnostic prompt with `$schema`, `$semantic`, `$today`, `$data_start`, `$data_end`, `$time_ranges` and `$question` placeholders. Holds the refusal rules, the rule for resolved time ranges (use both bounds as literals, `col >= 'start' AND col < 'end_exclusive'`, no `date('now')`), the fallback rule for open time expressions the parser does not recognise (most recent matching period, gaps in the data named in the assumptions) and the output rules (Turkish explanation, column aliases). |
 | Schema context | `app/llm/schema_context.py` | `build_schema_context` / `load_schema_context`: the schema text the LLM sees, derived from `app/db/schema.sql` with PII columns removed. |
-| Semantic layer | `semantic_layer/tables/<table>.toml`, `app/llm/semantic_layer.py` | One TOML file per table (read with the standard-library `tomllib`): description, Turkish business terms, column notes, the Turkish meaning of coded values, usage rules and example questions with SQL. `load_semantic_layer` parses each file into `TableDoc` and checks it against `app/db/schema.sql`, raising `SemanticLayerError` (see section 4, item 7); every schema table needs a doc. `render_semantic_context` turns the docs into prompt text; `load_semantic_context` caches it. |
-| Pipeline | `app/pipeline/text_to_sql.py` | `run_text_to_sql`: resolve time expressions, build the prompt context, draft, turn a refusal into its error (`REFUSAL_ERRORS`), validate, check that the SQL uses every resolved period (`check_periods_are_used`), then execute. Code-written period assumptions come first in the result, the LLM's follow. Returns `TextToSQLResult`. `load_data_period` reads the first and last balance date (cached per file and modification time). |
+| Semantic layer | `semantic_layer/tables/<table>.toml`, `app/llm/semantic_layer.py` | One TOML file per table (read with the standard-library `tomllib`): description, Turkish business terms, column notes, the Turkish meaning of coded values, usage rules and example questions with SQL. `load_semantic_layer` parses each file into `TableDoc` and checks it against `app/db/schema.sql`, raising `SemanticLayerError` (see section 4, item 8); every schema table needs a doc. `render_semantic_context` turns the docs into prompt text; `load_semantic_context` caches it. |
+| Pipeline | `app/pipeline/text_to_sql.py` | `run_text_to_sql`: run the guardrail, resolve time expressions, build the prompt context, draft, turn a refusal into its error (`REFUSAL_ERRORS`), validate, check that the SQL uses every resolved period (`check_periods_are_used`), then execute. Code-written period assumptions come first in the result, the LLM's follow. Returns `TextToSQLResult`. `load_data_period` reads the first and last balance date (cached per file and modification time). |
 | Database schema | `app/db/schema.sql` | Tables, CHECK constraints and indexes for the synthetic bank. |
 | Synthetic data generator | `scripts/generate_data.py` | `build_database` and `GeneratorConfig` (seeded, reproducible), plus a post-generation `validate` step. Defaults: 4,500 individual and 500 corporate customers, 2023-01-01 to yesterday (same seed and `end` give the same database). Rows are written in batches of accounts, so memory stays flat. The CLI (`--start`, `--end`, `--individuals`, `--corporates`) writes to `data/generated/bank.db` by default; this folder is gitignored. |
 | Test double | `tests/fakes.py` | `FakeSQLGenerator`: returns a fixed SQL string and records its calls. Application code never imports it. |
@@ -74,28 +76,31 @@ safety layers in section 4 still block unsafe SQL.
 2. **Dependencies** (`app/api/v1/query.py`, `app/core/config.py`). `get_sql_generator`
    provides the `SQLGenerator` through `build_sql_generator` (`app/llm/factory.py`), or
    raises `LLMNotConfiguredError`. `get_settings` provides `Settings`.
-3. **Prompt context** (`app/pipeline/text_to_sql.py` → `app/llm/schema_context.py`,
+3. **Guardrail** (`app/pipeline/steps/guardrail.py`). `check_question` refuses obvious
+   write, personal-data and off-topic questions with the same errors as an LLM refusal.
+   Nothing is read from the database and the LLM is not called.
+4. **Prompt context** (`app/pipeline/text_to_sql.py` → `app/llm/schema_context.py`,
    `app/llm/semantic_layer.py`). `run_text_to_sql` builds a `PromptContext`: the PII-free
    schema text and the semantic-layer notes (each built once, then cached), today's date,
    the period the data covers (`load_data_period`) and the time expressions found in the
    question, resolved to exact ranges by `resolve_time_expressions`
    (`app/pipeline/steps/time_parser.py`).
-4. **Draft** (`app/llm/base.py`, `app/llm/gemini.py`). `generator.generate(question,
+5. **Draft** (`app/llm/base.py`, `app/llm/gemini.py`). `generator.generate(question,
    context)` fills the prompt template, calls the provider and parses its JSON answer into
    a `SQLDraft`. If the draft is a refusal, the pipeline raises the matching
    `QuestionRejectedError` subclass and no SQL runs. Otherwise the SQL is still untrusted
    at this point. The service answers one message at a time and never asks back: the LLM
    uses the resolved ranges verbatim, and for an open time expression the parser does not
    recognise it picks the most recent matching period and says so in `assumptions`.
-5. **Validate** (`app/pipeline/steps/sql_validator.py`). `validate_sql` parses the draft,
+6. **Validate** (`app/pipeline/steps/sql_validator.py`). `validate_sql` parses the draft,
    enforces the rules in section 4 and returns normalized SQL without comments. Then
    `check_periods_are_used` requires both bounds of every resolved period as literals in
    that SQL; otherwise `LLMOutputError` (`502`), because an answer over the wrong period
    is worse than no answer.
-6. **Execute** (`app/db/connection.py`). `execute_readonly_query` opens a fresh read-only
+7. **Execute** (`app/db/connection.py`). `execute_readonly_query` opens a fresh read-only
    connection, runs the validated SQL with a timeout and a row cap, then closes the
    connection.
-7. **Respond** (`app/api/v1/query.py`, `app/main.py`). `query` builds a `QueryResponse`
+8. **Respond** (`app/api/v1/query.py`, `app/main.py`). `query` builds a `QueryResponse`
    with the question, the executed SQL, the explanation, the `assumptions` (code-written
    period sentences first, then the LLM's), the columns,
    the rows, `row_count`, `truncated` and `elapsed_ms`. If any step raises an `AppError`, `handle_app_error` logs the
@@ -115,6 +120,8 @@ sequenceDiagram
     C->>API: POST /api/v1/query {question}
     API->>API: QueryRequest validation (422 on failure)
     API->>P: question, generator, settings
+    P->>P: check_question(question)
+    Note over P: guardrail hit → 400, LLM not called
     P->>P: resolve_time_expressions(question, today)
     P->>P: PromptContext (PII-free schema, semantic notes, today, data period, time ranges)
     P->>L: generate(question, context)
@@ -140,7 +147,20 @@ each reject writes on their own; neither depends on the other.
    - *Blocks:* empty or over-long questions and unexpected fields.
    - *Where:* `QueryRequest` in `app/schemas/query.py`.
    - *Tests:* `test_invalid_request_is_rejected` (`tests/integration/test_query_endpoint.py`).
-2. **LLM output validation.**
+2. **Rule-based guardrail, before the LLM call.**
+   - *Blocks:* obvious write requests (Turkish request forms of verbs such as "sil",
+     "güncelle", "ekle", "kapat", and SQL write keywords), obvious personal-data requests
+     (TC kimlik, vergi numarası, customer names, contact details) and obvious off-topic
+     input (attempts to override the instructions, writing tasks, input without letters).
+     The question never reaches the provider. The response is the same error as an LLM
+     refusal; the rule name goes to the log `detail` only. Rules are narrow on purpose:
+     missed cases are left to the LLM's refusal and the layers below.
+   - *Where:* `check_question` in `app/pipeline/steps/guardrail.py`, called first by
+     `run_text_to_sql`.
+   - *Tests:* `test_obvious_cases_are_caught`, `test_similar_legitimate_questions_pass` and
+     `test_semantic_layer_examples_pass` (`tests/unit/test_guardrail.py`);
+     `test_guardrail_refuses_before_the_llm_is_called` (endpoint).
+3. **LLM output validation.**
    - *Blocks:* malformed provider output: invalid JSON, an unknown `decision` or
      `refusal_reason`, an answer without `sql`, a refusal without a reason or with `sql`,
      more than five assumptions, extra fields. `SQLDraft` uses `extra="forbid"`.
@@ -149,7 +169,7 @@ each reject writes on their own; neither depends on the other.
    - *Tests:* `test_answer_json_is_parsed`, `test_refusal_json_is_parsed`,
      `test_invalid_llm_output_is_rejected` (`tests/unit/test_llm_base.py`); `test_invalid_answer_is_an_output_error`,
      `test_empty_answer_is_an_output_error` (`tests/unit/test_gemini_generator.py`).
-3. **AST validation, before execution.**
+4. **AST validation, before execution.**
    - *Blocks:* parse failures, empty input and multiple statements. Also any root that is
      not a query, and any write, DDL, PRAGMA, ATTACH/DETACH, transaction, unparsed command
      or `SELECT ... INTO` anywhere in the tree, including DML hidden in a CTE.
@@ -159,19 +179,19 @@ each reject writes on their own; neither depends on the other.
    - *Tests:* `tests/unit/test_sql_validator.py` (all tests). End to end:
      `test_llm_generated_delete_is_rejected_and_data_is_intact` and
      `test_llm_generated_writes_are_rejected` (`tests/integration/test_query_endpoint.py`).
-4. **Read-only file mode.**
+5. **Read-only file mode.**
    - *Blocks:* writes at the file level.
    - *Where:* `open_readonly` in `app/db/connection.py`, which opens the database through a
      `mode=ro` URI.
-   - *Tests:* covered together with layers 5 and 6 by `test_writes_and_escapes_are_rejected`
+   - *Tests:* covered together with layers 6 and 7 by `test_writes_and_escapes_are_rejected`
      and `test_database_is_unchanged_after_attempted_write`
      (`tests/integration/test_readonly_connection.py`). No test isolates this layer.
-5. **`query_only` pragma.**
+6. **`query_only` pragma.**
    - *Blocks:* writes on the connection.
    - *Where:* `open_readonly`. The pragma is set before the authorizer is installed,
      because the authorizer bans PRAGMA.
-   - *Tests:* same as layer 4. No test isolates this layer.
-6. **SQLite authorizer.**
+   - *Tests:* same as layer 5. No test isolates this layer.
+7. **SQLite authorizer.**
    - *Blocks:* every action except SELECT, column reads and function calls. This includes
      INSERT/UPDATE/DELETE, DDL, PRAGMA (so `query_only` cannot be switched off), ATTACH
      and recursive CTEs.
@@ -181,7 +201,7 @@ each reject writes on their own; neither depends on the other.
      (`tests/integration/test_readonly_connection.py`). Multiple statements that reach the
      connection are also refused by Python's `sqlite3` driver ("one statement at a time");
      see `test_multiple_statements_are_rejected` in the same file.
-7. **PII column exclusion.**
+8. **PII column exclusion.**
    - *Blocks:* row-level access to `customers.full_name`, `customers.national_id` and
      `customers.tax_no`. This is enforced twice: the LLM never sees these columns, and the
      authorizer denies reads of them, including `SELECT *` and their use in `WHERE`.
@@ -196,20 +216,20 @@ each reject writes on their own; neither depends on the other.
      `test_invalid_doc_is_rejected` and `test_repo_semantic_context_never_names_pii_columns`
      (`tests/unit/test_semantic_layer.py`);
      `test_llm_generated_pii_query_is_rejected_without_leaking_details` (endpoint).
-8. **Row limit.**
+9. **Row limit.**
    - *Blocks:* result sets large enough to exhaust memory. At most `SQL_MAX_ROWS` rows
      (default 1000) are fetched, and `truncated` is set when more exist.
    - *Where:* `execute_readonly_query`.
    - *Tests:* `test_result_is_capped_at_max_rows`
      (`tests/integration/test_readonly_connection.py`).
-9. **Timeout.**
+10. **Timeout.**
    - *Blocks:* runaway queries. A progress handler checks a wall-clock deadline
      (`SQL_TIMEOUT_SECONDS`, default 5) and interrupts the query, which is then mapped to
      `QueryTimeoutError`.
    - *Where:* `execute_readonly_query`.
    - *Tests:* `test_runaway_query_times_out` (`tests/integration/test_readonly_connection.py`),
      `test_runaway_query_returns_timeout` (`tests/integration/test_query_endpoint.py`).
-10. **Error sanitization.**
+11. **Error sanitization.**
     - *Blocks:* leaking SQLite messages, file paths or other internals to the user.
       `AppError.detail` is logged with structlog; the response carries only `error_code`
       and the Turkish `user_message`.
@@ -268,6 +288,8 @@ each reject writes on their own; neither depends on the other.
   - Deterministic time-expression parser (`app/pipeline/steps/time_parser.py`), Phase 2
     item 3. Periods are computed in code from today's date, the assumption text comes from
     code, and SQL that ignores a resolved period is rejected.
+  - Rule-based guardrail (`app/pipeline/steps/guardrail.py`), Phase 2 item 4. Obvious
+    write, personal-data and off-topic questions are refused before the LLM call.
   - Text-to-SQL pipeline and `POST /api/v1/query`.
   - Error hierarchy and handler.
   - Unit and integration tests.
@@ -285,9 +307,10 @@ each reject writes on their own; neither depends on the other.
 3. **Deterministic time-expression parser.** Done. Expressions such as "geçen ay", "Eylül"
    or "son 3 ay" become exact date ranges in code, and the assumption text comes from code.
    Explicit dates ("01.03.2025") and day ranges ("1–15 Mart") are still left to the LLM.
-4. **Rule-based guardrail.** Obvious off-topic questions, write intents and PII requests
-   are rejected by keyword rules before the LLM is called, saving a call. The LLM's own
-   refusal stays as the second check.
+4. **Rule-based guardrail.** Done. Obvious off-topic questions, write intents and PII
+   requests are rejected by keyword rules before the LLM is called, saving a call. The
+   LLM's own refusal stays as the second check. Counting guardrail refusals is part of
+   item 5.
 5. **Audit logging and structlog configuration.** Each question, the generated SQL and the
    outcome are recorded in `AUDIT_DB_PATH` (in config but unused today). structlog runs
    with its defaults today. Exceptions that are not `AppError` are also mapped to the JSON

@@ -1,4 +1,4 @@
-"""Text-to-SQL pipeline: resolve periods -> draft (LLM) -> validate -> execute (read-only).
+"""Text-to-SQL pipeline: guardrail -> resolve periods -> draft (LLM) -> validate -> execute.
 
 Only the draft step is non-deterministic. Everything after it is plain code, and a
 failure at any step raises an AppError subclass that the API turns into a response.
@@ -22,6 +22,7 @@ from app.db.connection import QueryResult, execute_readonly_query
 from app.llm.base import PromptContext, RefusalReason, SQLGenerator
 from app.llm.schema_context import load_schema_context
 from app.llm.semantic_layer import load_semantic_context
+from app.pipeline.steps.guardrail import check_question
 from app.pipeline.steps.sql_validator import validate_sql
 from app.pipeline.steps.time_parser import (
     ResolvedPeriod,
@@ -101,6 +102,11 @@ def check_periods_are_used(sql: str, periods: list[ResolvedPeriod]) -> None:
 def run_text_to_sql(
     question: str, generator: SQLGenerator, settings: Settings, *, today: date | None = None
 ) -> TextToSQLResult:
+    # Obvious refusals end here: no database read, no LLM call. Same errors as an LLM refusal.
+    hit = check_question(question)
+    if hit is not None:
+        raise REFUSAL_ERRORS[hit.reason](f"guardrail: {hit.reason} ({hit.rule})")
+
     today = today or date.today()
     data_start, data_end = load_data_period(settings.bank_db_path)
     periods = resolve_time_expressions(question, today)

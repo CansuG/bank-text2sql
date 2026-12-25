@@ -22,6 +22,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from app.core.text import TURKISH_LETTER, normalize
+
 MONTHS = ("ocak", "şubat", "mart", "nisan", "mayıs", "haziran", "temmuz", "ağustos",
           "eylül", "ekim", "kasım", "aralık")
 NUMBER_WORDS = {
@@ -30,7 +32,7 @@ NUMBER_WORDS = {
 }
 QUARTER_WORDS = {"ilk": 1, "birinci": 1, "ikinci": 2, "üçüncü": 3, "dördüncü": 4}
 
-_W = r"[a-zçğıöşü]"  # a Turkish lowercase letter, for suffixes and word boundaries
+_W = TURKISH_LETTER
 _SUFFIX = rf"(?:'?{_W}*)"  # optional case suffix: Eylül'de, eylülde, 2025'te
 _START = rf"(?<!{_W})(?<!\d)"
 _END = rf"(?!{_W})(?!\d)"
@@ -85,16 +87,6 @@ def _clip(start: date, end: date, today: date) -> tuple[date, date]:
 
 
 # --------------------------------------------------------------------------- parsing
-
-
-def normalize(text: str) -> str:
-    """Lowercase with Turkish rules, keeping every character at its index.
-
-    str.lower() turns 'İ' into two characters ('i' + combining dot) and 'I' into 'i';
-    both are wrong for Turkish and the first would shift the match positions.
-    """
-    text = text.replace("İ", "i").replace("I", "ı").replace("’", "'").replace("‘", "'")
-    return text.lower()
 
 
 def _rolling(number: str, unit: str, today: date) -> tuple[date, date]:

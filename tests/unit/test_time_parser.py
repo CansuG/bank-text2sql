@@ -8,7 +8,6 @@ from app.core.exceptions import LLMOutputError
 from app.pipeline.steps.time_parser import (
     ResolvedPeriod,
     coverage_note,
-    normalize,
     resolve_time_expressions,
 )
 from app.pipeline.text_to_sql import check_periods_are_used, format_time_ranges
@@ -69,12 +68,6 @@ def test_time_expressions_are_resolved(
 
 def test_month_shift_clamps_to_the_end_of_month() -> None:
     assert periods("son 1 ay", date(2026, 3, 31)) == [("son 1 ay", "2026-03-01", "2026-03-31")]
-
-
-def test_normalize_keeps_turkish_letters_and_positions() -> None:
-    text = "İSTANBUL'DA ISPARTA’DA"
-    assert normalize(text) == "istanbul'da ısparta'da"
-    assert len(normalize(text)) == len(text)
 
 
 def test_assumption_sentence() -> None:
