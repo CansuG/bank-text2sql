@@ -1,4 +1,5 @@
 import json
+import sys
 from collections.abc import Iterator
 
 import pytest
@@ -36,3 +37,12 @@ def test_level_filters_lower_levels(capsys: pytest.CaptureFixture[str]) -> None:
     out = capsys.readouterr().out
     assert "hidden" not in out
     assert "shown" in out
+
+
+def test_logs_can_go_to_stderr(capsys: pytest.CaptureFixture[str]) -> None:
+    # The stdio MCP server needs stdout for protocol messages only.
+    configure_logging("INFO", "json", stream=sys.stderr)
+    structlog.get_logger().info("query_completed")
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert json.loads(captured.err.strip())["event"] == "query_completed"

@@ -34,10 +34,11 @@ Log lines carry a request id but not the question.
 
 | Component | File(s) | Responsibility |
 |---|---|---|
-| API layer | `app/main.py`, `app/api/v1/query.py` | FastAPI app, `POST /api/v1/query` (`query`: runs the pipeline with a `QueryTrace`, then logs `query_completed` and writes the audit record for answers and errors alike), `GET /health`, and the `AppError` handler (`handle_app_error`). Dependencies `get_sql_generator` and `get_settings` can be overridden in tests. |
+| API layer | `app/main.py`, `app/api/v1/query.py` | FastAPI app, `POST /api/v1/query` (`query`: calls `answer_question` with `channel="rest"` and turns the result into a `QueryResponse`), `GET /health`, and the `AppError` handler (`handle_app_error`). Dependencies `get_sql_generator` and `get_settings` can be overridden in tests. |
 | Request context | `request_context` middleware in `app/main.py` | Gives each request a UUID (`request.state.request_id`, bound to structlog context vars, returned as `X-Request-ID`). Turns any exception that is not an `AppError` into `500 INTERNAL_ERROR` in the JSON error format; the traceback goes to the log only. |
-| Logging | `app/core/logging.py` | `configure_logging`: structlog with context vars (request id), log level, UTC ISO timestamps, and `console` or `json` output (`LOG_LEVEL`, `LOG_FORMAT`). Called once in `app/main.py`. |
-| Audit trail | `app/audit/store.py` | `AuditRecord` and `write_audit_record`: one append-only row per query request in the SQLite file at `AUDIT_DB_PATH` (table `query_audit`, WAL mode, busy timeout). `mask_identifiers` replaces 10–11 digit numbers in the question with `[MASKED]`. Columns added later (`selected_tables`, `prompt_chars`) are added to an older audit file on its next write (`ALTER TABLE ... ADD COLUMN`). A failed write raises `AuditUnavailableError` (`503 AUDIT_UNAVAILABLE`). |
+| Logging | `app/core/logging.py` | `configure_logging`: structlog with context vars (request id), log level, UTC ISO timestamps, and `console` or `json` output (`LOG_LEVEL`, `LOG_FORMAT`), written to stdout unless another `stream` is given (a stdio MCP server needs stderr, since stdout carries its protocol). Called once in `app/main.py`. |
+| Answer service | `app/service.py` | `answer_question`: the entry point shared by every channel. Builds the generator, runs the pipeline with a `QueryTrace`, then logs `query_completed` and writes the audit record (with its `channel`, `rest` or `mcp`) for answers and errors alike. Building the generator happens inside the audited block, so an unconfigured provider is recorded too. |
+| Audit trail | `app/audit/store.py` | `AuditRecord` and `write_audit_record`: one append-only row per question, with the channel it came through, in the SQLite file at `AUDIT_DB_PATH` (table `query_audit`, WAL mode, busy timeout). `mask_identifiers` replaces 10–11 digit numbers in the question with `[MASKED]`. Columns added later (`selected_tables`, `prompt_chars`, `channel`) are added to an older audit file on its next write (`ALTER TABLE ... ADD COLUMN`). A failed write raises `AuditUnavailableError` (`503 AUDIT_UNAVAILABLE`). |
 | Request/response models | `app/schemas/query.py` | `QueryRequest`, `QueryResponse`, `ErrorResponse`. |
 | Config | `app/core/config.py` | `Settings` (pydantic-settings, reads environment and `.env`; template in `.env.example`); `get_settings` is cached. The API key is a `SecretStr` and has no default value. |
 | Error hierarchy | `app/core/exceptions.py` | `AppError` and subclasses. Each class carries an HTTP status, an `error_code` and a Turkish `user_message`. The `detail` text is for logs only. |
@@ -124,7 +125,7 @@ safety layers in section 4 still block unsafe SQL.
    `detail` and returns an `ErrorResponse` (`error_code`, `message`) with the error's
    status code. Any other exception becomes `500 INTERNAL_ERROR` in the same format
    (`request_context`).
-9. **Audit** (`app/api/v1/query.py`, `app/audit/store.py`). Whatever the outcome, `query`
+9. **Audit** (`app/service.py`, `app/audit/store.py`). Whatever the outcome, `answer_question`
    logs one `query_completed` line and writes one `query_audit` row. If that write fails,
    the answer is replaced by `503 AUDIT_UNAVAILABLE`: no audit record, no answer.
 

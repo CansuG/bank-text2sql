@@ -1,6 +1,7 @@
 """Append-only audit trail of text-to-SQL requests, in its own SQLite file.
 
-One row per request to POST /api/v1/query: answered, refused or failed. Result rows are
+One row per question, from POST /api/v1/query or the MCP tool (`channel`): answered,
+refused or failed. Result rows are
 never stored, only their count. Long digit runs in the question (national ID and tax
 numbers) are masked before anything is written.
 
@@ -21,6 +22,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS query_audit (
     id             INTEGER PRIMARY KEY,
     request_id     TEXT NOT NULL,
+    channel        TEXT CHECK (channel IN ('rest', 'mcp')),  -- NULL in rows before MCP
     ts             TEXT NOT NULL,          -- UTC, ISO-8601
     question       TEXT NOT NULL,          -- with identifiers masked
     outcome        TEXT NOT NULL CHECK (outcome IN ('answered', 'refused', 'failed')),
@@ -44,7 +46,11 @@ CREATE INDEX IF NOT EXISTS idx_query_audit_request ON query_audit (request_id);
 """
 
 # Columns added after the first release: (name, type). Older audit files get them on write.
-_ADDED_COLUMNS = (("selected_tables", "TEXT"), ("prompt_chars", "INTEGER"))
+_ADDED_COLUMNS = (
+    ("selected_tables", "TEXT"),
+    ("prompt_chars", "INTEGER"),
+    ("channel", "TEXT CHECK (channel IN ('rest', 'mcp'))"),
+)
 
 # 10 digits: tax number (VKN); 11 digits: national ID (TCKN). Amounts and years are shorter.
 _IDENTIFIER = re.compile(r"(?<!\d)\d{10,11}(?!\d)")
@@ -54,6 +60,7 @@ MASK = "[MASKED]"
 @dataclass(frozen=True)
 class AuditRecord:
     request_id: str
+    channel: str  # "rest" or "mcp": the entry point the question came through
     ts: str
     question: str
     outcome: str

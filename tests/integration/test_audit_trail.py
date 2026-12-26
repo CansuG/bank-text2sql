@@ -57,6 +57,7 @@ def test_answer_is_recorded_without_result_rows(
     assert response.status_code == 200
     (row,) = audit_rows(audit_db)
     assert row["request_id"] == response.headers["X-Request-ID"]
+    assert row["channel"] == "rest"
     assert row["outcome"] == "answered"
     assert row["error_code"] is None
     assert (row["llm_provider"], row["llm_model"]) == ("gemini", "test-model")

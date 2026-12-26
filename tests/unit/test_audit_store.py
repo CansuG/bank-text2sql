@@ -9,7 +9,7 @@ from app.core.exceptions import AuditUnavailableError
 
 def record(**changes: object) -> AuditRecord:
     values: dict[str, object] = {
-        "request_id": "r-1", "ts": "2026-12-26T10:00:00.000+00:00",
+        "request_id": "r-1", "channel": "rest", "ts": "2026-12-26T10:00:00.000+00:00",
         "question": "Kaç müşteri var?", "outcome": "answered", "error_code": None,
         "guardrail_rule": None, "periods": None, "selected_tables": None,
         "prompt_chars": None, "llm_provider": "gemini",
@@ -74,8 +74,15 @@ def test_old_audit_file_gets_the_new_columns(tmp_path: Path) -> None:
         )
         conn.execute("INSERT INTO query_audit (request_id, ts, question, outcome, total_ms) "
                      "VALUES ('old', 't', 'q', 'answered', 1.0)")
-    write_audit_record(path, record(selected_tables='["loans"]', prompt_chars=1234))
+    write_audit_record(path, record(selected_tables='["loans"]', prompt_chars=1234,
+                                    channel="mcp"))
 
     old, new = rows(path)
-    assert old["selected_tables"] is None
+    assert (old["selected_tables"], old["channel"]) == (None, None)
     assert (new["selected_tables"], new["prompt_chars"]) == ('["loans"]', 1234)
+    assert new["channel"] == "mcp"
+
+
+def test_unknown_channel_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(AuditUnavailableError):
+        write_audit_record(tmp_path / "audit.db", record(channel="email"))
