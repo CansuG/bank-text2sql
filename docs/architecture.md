@@ -44,7 +44,7 @@ Log lines carry a request id but not the question.
 | Guardrail | `app/pipeline/steps/guardrail.py` | `check_question`: narrow keyword rules that refuse obvious write, personal-data and off-topic questions before the LLM call (`GuardrailHit`: a `RefusalReason` and the rule name). See section 4, item 2. |
 | Turkish text helpers | `app/core/text.py` | `normalize` (Turkish lowercasing that keeps character positions) and `TURKISH_LETTER`, shared by the guardrail and the time parser. |
 | Period check | `app/pipeline/steps/period_check.py` | `check_periods_are_used`: checks the validated SQL against the resolved periods by meaning, not text. `extract_bounds` reads every date comparison (`>=`, `>`, `<`, `<=`, `=`, `BETWEEN`, `date(col)`, `strftime('%Y-%m' / '%Y', col) = ...`, either side) as a lower bound or an exclusive upper bound; `TIMESTAMP_COLUMNS` (`txn_ts`) makes `txn_ts <= 'day'` count as dropping that day. A period passes when its start and exclusive end are among the bounds; touching periods also pass as one merged range. |
-| Time parser | `app/pipeline/steps/time_parser.py` | `resolve_time_expressions`: turns explicit dates ("01.03.2025", "2025-06-30", "15 Ocak 2026", "1-15 Mart 2025", "01.03.2025 - 15.03.2025"; resolved first, so their year or month is not read alone) and Turkish time expressions ("son 3 ay", "geçen ay", "Eylül", "Eylül 2025", "2025", "3. çeyrek 2025", "bugün", "dün") into exact `ResolvedPeriod` ranges anchored to today. "son N gün/hafta/ay/yıl" is a rolling window ending today; a running period ends today; a month or quarter without a year is the most recent one that has started. Each period carries its Turkish `assumption` sentence; `coverage_note` adds one note when a period reaches outside the data (missing only today is not reported, since the data ends yesterday). Unrecognised expressions are left to the LLM. |
+| Time parser | `app/pipeline/steps/time_parser.py` | `resolve_time_expressions`: turns explicit dates ("01.03.2025", "2025-06-30", "15 Ocak 2026", "1-15 Mart 2025", "01.03.2025 - 15.03.2025"; resolved first, so their year or month is not read alone), the last or first day of a month or year ("Eylül sonu", "geçen ay sonu", "2025 yıl sonu", "bu yıl başı"; a bare "ay sonu" is a series and is left to the LLM) and Turkish time expressions ("son 3 ay", "geçen ay", "Eylül", "Eylül 2025", "2025", "3. çeyrek 2025", "bugün", "dün") into exact `ResolvedPeriod` ranges anchored to today. "son N gün/hafta/ay/yıl" is a rolling window ending today; a running period ends today; a month or quarter without a year is the most recent one that has started. Each period carries its Turkish `assumption` sentence; `coverage_note` adds one note when a period reaches outside the data (missing only today is not reported, since the data ends yesterday). Unrecognised expressions are left to the LLM. |
 | SQL validator | `app/pipeline/steps/sql_validator.py` | `validate_sql`: checks the sqlglot AST and returns SQL regenerated from that AST. |
 | Read-only connection | `app/db/connection.py` | `open_readonly`, `execute_readonly_query`, `QueryResult`, the authorizer (`_authorizer`), error mapping (`_classify`) and `PII_COLUMNS`. |
 | LLM interface | `app/llm/base.py` | `SQLGenerator` (Protocol), `SQLDraft` (Pydantic model: `decision` is `answer` with `sql` and `assumptions`, or `refuse` with a `refusal_reason`), `PromptContext` (schema, semantic-layer notes, today, data period, resolved time ranges), `parse_sql_draft`, `render_text_to_sql_prompt`. |
@@ -56,7 +56,7 @@ Log lines carry a request id but not the question.
 | Pipeline | `app/pipeline/text_to_sql.py` | `run_text_to_sql`: run the guardrail, resolve time expressions, build the prompt context, draft, turn a refusal into its error (`REFUSAL_ERRORS`), validate, check that the SQL uses every resolved period (`check_periods_are_used`), then execute. `QueryTrace` records what each step did (guardrail rule, periods, raw and executed SQL, LLM and SQL timings) for the audit trail, also when a step raises. Code-written period assumptions come first in the result, the LLM's follow. Returns `TextToSQLResult`. `load_data_period` reads the first and last balance date (cached per file and modification time). |
 | Database schema | `app/db/schema.sql` | Tables, CHECK constraints and indexes for the synthetic bank. |
 | Synthetic data generator | `scripts/generate_data.py` | `build_database` and `GeneratorConfig` (seeded, reproducible), plus a post-generation `validate` step. Defaults: 4,500 individual and 500 corporate customers, 2023-01-01 to yesterday (same seed and `end` give the same database). Rows are written in batches of accounts, so memory stays flat. The CLI (`--start`, `--end`, `--individuals`, `--corporates`) writes to `data/generated/bank.db` by default; this folder is gitignored. |
-| Evaluation set | `evals/` | 63 cases in `evals/cases/*.toml` (gold SQL or an expected error code, expected tables, tags), loaded by `load_cases` (`evals/cases.py`). `evals/run.py` runs them through `run_text_to_sql` against the pinned `data/generated/eval.db` with a fixed today (`evals/config.py`); `results_match` (`evals/compare.py`) compares results by value, and `tables_in` extracts the tables a query reads. Reports go to `evals/reports/` (gitignored); the current scores are in `evals/BASELINE.md`. `tests/integration/test_eval_cases.py` checks the cases without an LLM. |
+| Evaluation set | `evals/` | 65 cases in `evals/cases/*.toml` (gold SQL or an expected error code, expected tables, tags), loaded by `load_cases` (`evals/cases.py`). `evals/run.py` runs them through `run_text_to_sql` against the pinned `data/generated/eval.db` with a fixed today (`evals/config.py`); `results_match` (`evals/compare.py`) compares results by value, and `tables_in` extracts the tables a query reads. Reports go to `evals/reports/` (gitignored); the current scores are in `evals/BASELINE.md`. `tests/integration/test_eval_cases.py` checks the cases without an LLM. |
 | Test double | `tests/fakes.py` | `FakeSQLGenerator`: returns a fixed SQL string and records its calls. Application code never imports it. |
 
 Error classes (`app/core/exceptions.py`):
@@ -339,8 +339,8 @@ each reject writes on their own; neither depends on the other.
    Phase 3 retrieval searches.
 3. **Deterministic time-expression parser.** Done. Expressions such as "geçen ay", "Eylül"
    or "son 3 ay" become exact date ranges in code, and the assumption text comes from code.
-   Explicit dates ("01.03.2025", "15 Ocak 2026") and same-month day ranges ("1–15 Mart
-   2025") are resolved too; ranges across months by name ("28 Şubat – 5 Mart") are left to
+   Explicit dates ("01.03.2025", "15 Ocak 2026"), same-month day ranges ("1–15 Mart
+   2025") and month or year edges ("Eylül sonu", "2025 yıl sonu") are resolved too; ranges across months by name ("28 Şubat – 5 Mart") are left to
    the LLM. The period check compares meaning (bounds), not literal text.
 4. **Rule-based guardrail.** Done. Obvious off-topic questions, write intents and PII
    requests are rejected by keyword rules before the LLM is called, saving a call. The
@@ -356,10 +356,11 @@ each reject writes on their own; neither depends on the other.
 
 **Planned (Phase 3): Evaluation, then schema RAG**
 
-1. **Evaluation set first.** Done (`evals/`, see `evals/README.md`). 63 questions with gold
+1. **Evaluation set first.** Done (`evals/`, see `evals/README.md`). 65 questions with gold
    SQL or an expected refusal, compared by executing both on a pinned database. First
    baseline 54/63 with `gemini-3.1-flash-lite`; after the period check by meaning and the
-   explicit-date parsing, 186/189 over three runs (`evals/BASELINE.md`).
+   explicit-date parsing, 186/189 over three runs; with month and year edges ("Eylül sonu")
+   as one day, 195/195 over three runs on 65 cases (`evals/BASELINE.md`).
 2. **Schema RAG.** The semantic-layer docs are indexed. For each question, hybrid retrieval
    (keyword match plus embedding similarity) selects the relevant tables, and foreign keys
    add the tables needed for joins. Only those tables' PII-free schema goes to the LLM,

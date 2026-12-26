@@ -3,6 +3,28 @@
 Latest full run of the evaluation set. Update this file in the same commit as any change
 that moves the scores (prompt, pipeline, cases, provider or model).
 
+## 2026-12-26: month and year edges ("Eylül sonu") as one day (65 cases, repeat 3)
+
+- Code: commit 3edab8d plus the time parser resolving "<ay> sonu/başı", "geçen ay sonu",
+  "2025 yıl sonu", "bu yıl başı" to a single day; `balance-002` gold SQL now uses that day;
+  two new cases, `balance-007` and `balance-008`.
+- Model: `gemini/gemini-3.1-flash-lite`, each case three times (`--repeat 3`).
+- Database: `eval.db` (seed 42, 1,000 customers, 2024-01-01 to 2026-12-25), today 2026-12-26.
+
+| Measure | Result |
+|---|---|
+| Overall | 195/195 (100%) |
+| Answer cases | 165/165, no answerable question refused |
+| Refusal cases | 30/30, none missed |
+| Tables, exact match | 156/165 (94.5%), mean recall 1.0 |
+| Latency | p50 1.0 s; p95 22 s from 31 retries after provider overload (503) |
+| Unstable cases | none |
+
+Every category passes in all three runs. Table mismatches are extra tables only (no
+missing table): the model joins `products` (`balance-007`, `balance-008`, `basic-003`) or
+`customers` (`join-005`, `terms-007`) where the gold SQL does not need them; results are
+still correct.
+
 ## 2026-12-26: period check by meaning, explicit dates parsed (63 cases, repeat 3)
 
 - Code: commit f22ec55 plus the fix: `app/pipeline/steps/period_check.py` compares SQL date

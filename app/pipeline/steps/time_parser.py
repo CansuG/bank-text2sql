@@ -15,6 +15,9 @@ Conventions:
       "01.03.2025 - 15.03.2025") are resolved before anything else, so the year or month
       inside them is not read as a whole year or month. A day and month without a year
       means the most recent such day; an impossible date is left to the LLM.
+    * "<ay> sonu/başı", "geçen ay sonu", "2025 sonu", "bu yıl başı" are one day: the last or
+      first day of that month or year. A bare "ay sonu" is not resolved: "aylık ay sonu
+      bakiyeleri" means every month's last day, a series the LLM has to build.
     * Expressions that are not recognised are left to the LLM and its prompt rule.
 """
 
@@ -48,6 +51,10 @@ _QUARTER = r"(?:([1-4])\.?|(" + "|".join(QUARTER_WORDS) + r"))\s*çeyrek"
 # A numeric date: 01.03.2025, 1/3/2025, 01-03-2025 or 2025-03-01.
 _NUMERIC_DATE = r"(?:\d{1,2}[./-]\d{1,2}[./-]20\d{2}|20\d{2}-\d{1,2}-\d{1,2})"
 _RANGE_JOIN = r"(?:\s*[-–]\s*|\s+ile\s+)"
+# "sonu" / "başı" with the case endings used in questions; not "sonuç" (result).
+_EDGE = r"(sonu|başı)(?:n(?:da|daki|dan|a))?"
+_MONTH_WORD = rf"(?:\s+ay{_W}*)?"  # "Eylül ayı sonu", "Eylül ayının sonu"
+_YEAR_WORD = r"(?:\s+(?:yıl|yılı|yılın|yılının|sene|senesi|senesinin))?"
 
 
 @dataclass(frozen=True)
@@ -180,6 +187,27 @@ def _named_day(m: re.Match[str], today: date) -> tuple[date, date] | None:
     return (day, day) if day else None
 
 
+def _edge_day(year: int, month: int | None, edge: str) -> tuple[date, date]:
+    """The last ("sonu") or first ("başı") day of a month, or of a year without a month."""
+    if month is None:
+        day = date(year, 12, 31) if edge == "sonu" else date(year, 1, 1)
+    else:
+        first, last = _month_range(year, month)
+        day = last if edge == "sonu" else first
+    return day, day
+
+
+def _latest_year_of(month: int, today: date) -> int:
+    return today.year if month <= today.month else today.year - 1
+
+
+def _relative_edge(word: str, unit: str, edge: str, today: date) -> tuple[date, date]:
+    if unit == "ay":
+        anchor = today if word == "bu" else _add_months(today, -1)
+        return _edge_day(anchor.year, anchor.month, edge)
+    return _edge_day(today.year if word == "bu" else today.year - 1, None, edge)
+
+
 def _named_day_range(m: re.Match[str], today: date) -> tuple[date, date] | None:
     month = MONTHS.index(m[3]) + 1
     year = int(m[4]) if m[4] else (today.year if month <= today.month else today.year - 1)
@@ -203,6 +231,19 @@ _RULES: list[tuple[re.Pattern[str], Resolver]] = [
                 rf"(?:\s+{_YEAR}{_SUFFIX})?{_END}"), _named_day_range),
     (re.compile(rf"{_START}(\d{{1,2}})\s+{_MONTH}{_SUFFIX}(?:\s+{_YEAR}{_SUFFIX})?{_END}"),
      _named_day),
+    # The last or first day of a month or year, before the month and year rules.
+    (re.compile(rf"{_START}{_MONTH}{_SUFFIX}\s+{_YEAR}{_SUFFIX}{_MONTH_WORD}\s+{_EDGE}{_END}"),
+     lambda m, t: _edge_day(int(m[2]), MONTHS.index(m[1]) + 1, m[3])),
+    (re.compile(rf"{_START}{_YEAR}{_SUFFIX}\s+{_MONTH}{_SUFFIX}{_MONTH_WORD}\s+{_EDGE}{_END}"),
+     lambda m, t: _edge_day(int(m[1]), MONTHS.index(m[2]) + 1, m[3])),
+    (re.compile(rf"{_START}{_MONTH}{_SUFFIX}{_MONTH_WORD}\s+{_EDGE}{_END}"),
+     lambda m, t: _edge_day(_latest_year_of(MONTHS.index(m[1]) + 1, t),
+                            MONTHS.index(m[1]) + 1, m[2])),
+    (re.compile(rf"{_START}(bu|geçen|önceki)\s+(ay|yıl|sene)(?:ın)?\s+{_EDGE}{_END}"),
+     lambda m, t: _relative_edge("bu" if m[1] == "bu" else "geçen",
+                                 "ay" if m[2] == "ay" else "yıl", m[3], t)),
+    (re.compile(rf"{_START}{_YEAR}{_SUFFIX}{_YEAR_WORD}\s+{_EDGE}{_END}"),
+     lambda m, t: _edge_day(int(m[1]), None, m[2])),
     (re.compile(rf"{_START}son\s+{_NUMBER}\s+{_UNIT}{_SUFFIX}{_END}"),
      lambda m, t: _rolling(m[1], m[2], t)),
     (re.compile(rf"{_START}son\s+(hafta|ay|yıl|sene){_SUFFIX}{_END}"),

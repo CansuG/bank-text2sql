@@ -22,11 +22,9 @@ gold_sql = """
 SELECT ROUND(SUM(b.balance), 2) FROM account_daily_balances AS b
 JOIN accounts AS a ON a.account_id = b.account_id
 JOIN products AS p ON p.product_id = a.product_id
-WHERE p.product_code LIKE 'DEP-TIME-%'
-  AND b.balance_date = (SELECT MAX(balance_date) FROM account_daily_balances
-                        WHERE balance_date >= '2026-09-01' AND balance_date < '2026-10-01')
+WHERE p.product_code LIKE 'DEP-TIME-%' AND b.balance_date = '2026-09-30'
 """
-notes = "A correct query that writes balance_date = '2026-09-30' fails the period check."
+notes = "'Eylül sonu' resolves to the single day 2026-09-30."
 
 [[case]]
 id = "balance-003"
@@ -78,4 +76,28 @@ JOIN accounts AS a ON a.account_id = b.account_id
 JOIN customers AS c ON c.customer_id = a.customer_id
 WHERE b.balance_date >= '2026-11-27' AND b.balance_date < '2026-12-27'
 GROUP BY c.segment ORDER BY ortalama DESC LIMIT 1
+"""
+
+[[case]]
+id = "balance-007"
+question = "2025 yıl sonu itibarıyla bireysel müşterilerin toplam mevduatı"
+tags = ["balance", "snapshot", "time", "period_edge"]
+tables = ["account_daily_balances", "accounts", "customers"]
+gold_sql = """
+SELECT ROUND(SUM(b.balance), 2) FROM account_daily_balances AS b
+JOIN accounts AS a ON a.account_id = b.account_id
+JOIN customers AS c ON c.customer_id = a.customer_id
+WHERE c.customer_type = 'INDIVIDUAL' AND b.balance_date = '2025-12-31'
+"""
+
+[[case]]
+id = "balance-008"
+question = "Geçen ay sonu itibarıyla kurumsal müşterilerin toplam mevduatı"
+tags = ["balance", "snapshot", "time", "period_edge"]
+tables = ["account_daily_balances", "accounts", "customers"]
+gold_sql = """
+SELECT ROUND(SUM(b.balance), 2) FROM account_daily_balances AS b
+JOIN accounts AS a ON a.account_id = b.account_id
+JOIN customers AS c ON c.customer_id = a.customer_id
+WHERE c.customer_type = 'CORPORATE' AND b.balance_date = '2026-11-30'
 """

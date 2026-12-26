@@ -1,6 +1,6 @@
 # Evaluation set
 
-Questions with a known correct answer, used to measure every change to the prompt, the
+Questions (65 cases) with a known correct answer, used to measure every change to the prompt, the
 pipeline, the provider or the model. Results for the current setup are in
 [BASELINE.md](BASELINE.md).
 

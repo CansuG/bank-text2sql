@@ -67,6 +67,19 @@ def periods(question: str, today: date = TODAY) -> list[tuple[str, str, str]]:
     ("01.03.2025 - 15.03.2025 arası", [("01.03.2025 - 15.03.2025", "2025-03-01",
                                         "2025-03-15")]),
     ("31.02.2025 tarihinde", []),                                      # impossible: left to LLM
+    # The last or first day of a month or year.
+    ("Eylül sonu itibarıyla", [("Eylül sonu", "2026-09-30", "2026-09-30")]),
+    ("eylül ayının sonunda", [("eylül ayının sonunda", "2026-09-30", "2026-09-30")]),
+    ("Eylül 2025 sonu", [("Eylül 2025 sonu", "2025-09-30", "2025-09-30")]),
+    ("2025 Eylül sonu", [("2025 Eylül sonu", "2025-09-30", "2025-09-30")]),
+    ("Mart başında", [("Mart başında", "2026-03-01", "2026-03-01")]),
+    ("geçen ayın sonu", [("geçen ayın sonu", "2026-11-30", "2026-11-30")]),
+    ("bu ay başı", [("bu ay başı", "2026-12-01", "2026-12-01")]),
+    ("2025 yıl sonu itibarıyla", [("2025 yıl sonu", "2025-12-31", "2025-12-31")]),
+    ("geçen yıl sonu", [("geçen yıl sonu", "2025-12-31", "2025-12-31")]),
+    ("bu yıl başı", [("bu yıl başı", "2026-01-01", "2026-01-01")]),
+    ("aylık ay sonu bakiyeleri", []),                                  # a series, not a day
+    ("Eylül sonuçları", [("Eylül", "2026-09-01", "2026-09-30")]),       # "sonuç" is not "sonu"
     # No time expression.
     ("İstanbul'daki müşteri sayısı", []),
     ("1000 TL üstü işlemler", []),
