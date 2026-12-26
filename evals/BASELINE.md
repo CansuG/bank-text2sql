@@ -3,6 +3,38 @@
 Latest full run of the evaluation set. Update this file in the same commit as any change
 that moves the scores (prompt, pipeline, cases, provider or model).
 
+## 2026-12-26: lexical table selection, SCHEMA_RETRIEVAL off vs lexical (65 cases)
+
+- Code: commit fff0c17 (`app/llm/table_selector.py`; semantic layer gained Turkish names
+  for customer segment, city and risk band, "mevduat toplamı" and "para akışı").
+- Model: `gemini/gemini-3.1-flash-lite`. Lexical: three runs, the first from a run stopped
+  during a provider outage (pass/fail only, no report), the other two with `--repeat 2`.
+  Off: one run, to check that the semantic-layer additions did not move the baseline.
+- Database: `eval.db` (seed 42, 1,000 customers, 2024-01-01 to 2026-12-25), today 2026-12-26.
+
+| Measure | Off (1 run) | Lexical (3 runs) |
+|---|---|---|
+| Overall | 64/65 (98.5%) | 195/195 (100%) |
+| Answer cases | 54/55, no answerable question refused | 165/165, no answerable question refused |
+| Refusal cases | 10/10 | 30/30 |
+| Tables, exact match | 54/55 (98.2%), mean recall 1.0 | 102/110 (92.7%, 2 reported runs), mean recall 1.0 |
+| Prompt, mean characters | 15,842 | 8,107 (49% shorter) |
+| Tables in the prompt, mean | 6 | 2.28 |
+| Latency | p50 1.0 s; p95 38 s from 12 retries (503) | p50 1.0 s; p95 24 s from 19 retries (503) |
+
+The off failure is `join-005` ("Hem vadeli mevduat hesabı hem de kredisi olan müşteri
+sayısı"): the model counted every deposit account (`product_family = 'DEPOSIT'`) instead
+of time deposits only. It passed in all three runs of the previous baseline and in all
+three lexical runs, and the semantic-layer additions do not touch accounts or products,
+so it is read as model variation, not a regression.
+
+Lexical table mismatches are extra tables only: `products` in `balance-007` and
+`balance-008` (also in the previous baseline), `customers` in `join-005` and `terms-007`.
+Results are still correct. Latency p95 reflects provider retries, not prompt size.
+
+Decision: `SCHEMA_RETRIEVAL=lexical` is the default from this run on; `off` sends the full
+schema as before.
+
 ## 2026-12-26: month and year edges ("Eylül sonu") as one day (65 cases, repeat 3)
 
 - Code: commit 3edab8d plus the time parser resolving "<ay> sonu/başı", "geçen ay sonu",

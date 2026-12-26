@@ -52,7 +52,7 @@ Log lines carry a request id but not the question.
 | Gemini provider | `app/llm/gemini.py` | `GeminiSQLGenerator` (Google Gen AI SDK, `models.generate_content`). Asks for JSON matching `SQLDraft`'s JSON schema, parses the answer with `parse_sql_draft`, and maps SDK and network errors to `LLMUnavailableError`. `build_gemini_generator` caches one client per configuration. |
 | Prompt template | `app/llm/prompts/text_to_sql.md` | Provider-agnostic prompt with `$schema`, `$semantic`, `$today`, `$data_start`, `$data_end`, `$time_ranges` and `$question` placeholders. Holds the refusal rules, the rule for resolved time ranges (use both bounds as literals, `col >= 'start' AND col < 'end_exclusive'`, no `date('now')`), the fallback rule for open time expressions the parser does not recognise (most recent matching period, gaps in the data named in the assumptions) and the output rules (Turkish explanation, column aliases). |
 | Schema context | `app/llm/schema_context.py` | `build_schema_context` / `load_schema_context`: the schema text the LLM sees, derived from `app/db/schema.sql` with PII columns removed. `only` limits it to the given tables. |
-| Table selector | `app/llm/table_selector.py` | `select_tables` (used when `SCHEMA_RETRIEVAL=lexical`; the default `off` sends every table): matches the question against each table's Turkish terms (synonyms, coded-value meanings, Turkish words in parentheses in descriptions; not rules or examples) by word prefix, so suffixes and softened consonants still match ("hesabı" → "hesap"). A synonym scores 3, another multi-word term 2, a single word 2 if only one table uses it, else 1; tables at 2 or more are chosen. `products` comes with `accounts` or `loans` (it holds their product codes), `join_up` adds the fewest tables that connect the chosen ones along foreign keys (ties keep every option), and if nothing matches every table is used. Returns `SelectedTables` (tables, scores, matched terms, added tables, fallback). |
+| Table selector | `app/llm/table_selector.py` | `select_tables` (used when `SCHEMA_RETRIEVAL=lexical`, the default; `off` sends every table): matches the question against each table's Turkish terms (synonyms, coded-value meanings, Turkish words in parentheses in descriptions; not rules or examples) by word prefix, so suffixes and softened consonants still match ("hesabı" → "hesap"). A synonym scores 3, another multi-word term 2, a single word 2 if only one table uses it, else 1; tables at 2 or more are chosen. `products` comes with `accounts` or `loans` (it holds their product codes), `join_up` adds the fewest tables that connect the chosen ones along foreign keys (ties keep every option), and if nothing matches every table is used. Returns `SelectedTables` (tables, scores, matched terms, added tables, fallback). |
 | Semantic layer | `semantic_layer/tables/<table>.toml`, `app/llm/semantic_layer.py` | One TOML file per table (read with the standard-library `tomllib`): description, Turkish business terms, column notes, the Turkish meaning of coded values, usage rules and example questions with SQL. `load_semantic_layer` parses each file into `TableDoc` and checks it against `app/db/schema.sql`, raising `SemanticLayerError` (see section 4, item 8); every schema table needs a doc. `render_semantic_context` turns the docs into prompt text; `load_table_docs` and `load_semantic_context` cache them (`only` limits the notes to the given tables). |
 | Pipeline | `app/pipeline/text_to_sql.py` | `run_text_to_sql`: run the guardrail, resolve time expressions, build the prompt context, draft, turn a refusal into its error (`REFUSAL_ERRORS`), validate, check that the SQL uses every resolved period (`check_periods_are_used`), then execute. `QueryTrace` records what each step did (guardrail rule, periods, selected tables, prompt size, raw and executed SQL, LLM and SQL timings) for the audit trail, also when a step raises. Code-written period assumptions come first in the result, the LLM's follow. Returns `TextToSQLResult`. `load_data_period` reads the first and last balance date (cached per file and modification time). |
 | Database schema | `app/db/schema.sql` | Tables, CHECK constraints and indexes for the synthetic bank. |
@@ -95,8 +95,8 @@ safety layers in section 4 still block unsafe SQL.
 4. **Prompt context** (`app/pipeline/text_to_sql.py` → `app/llm/schema_context.py`,
    `app/llm/semantic_layer.py`, `app/llm/table_selector.py`). `run_text_to_sql` builds a
    `PromptContext`: the PII-free schema text and the semantic-layer notes (each built once
-   per table set, then cached; with `SCHEMA_RETRIEVAL=lexical` only the tables
-   `select_tables` picks), today's date,
+   per table set, then cached; with `SCHEMA_RETRIEVAL=lexical`, the default, only the
+   tables `select_tables` picks), today's date,
    the period the data covers (`load_data_period`) and the time expressions found in the
    question, resolved to exact ranges by `resolve_time_expressions`
    (`app/pipeline/steps/time_parser.py`).
@@ -371,9 +371,11 @@ each reject writes on their own; neither depends on the other.
    needed table on the 55 evaluation questions, the 12 semantic-layer examples and 20
    held-out questions written before the selector (`evals/retrieval_holdout.toml`, not used
    to tune it), with about 2.1 of 6 tables per question; the prompt is about half as long.
-   `SCHEMA_RETRIEVAL=off` (full schema) stays the default until the evaluation results are
-   reviewed (`evals/BASELINE.md`). Embedding similarity is added only if lexical selection
-   starts missing tables as the schema grows.
+   On the evaluation set it scored 195/195 over three runs with a prompt 49% shorter
+   (off: 64/65 in one run, one model slip in `join-005`; `evals/BASELINE.md`).
+   `SCHEMA_RETRIEVAL=lexical` is therefore the default; `off` sends the full schema.
+   Embedding similarity is added only if lexical selection starts missing tables as the
+   schema grows.
 
 **Planned (Phase 4):** Docker, CI and productionization. `google-genai` already installs
 `httpx2`, which the Starlette test client now uses, so the old `httpx` dev dependency can be

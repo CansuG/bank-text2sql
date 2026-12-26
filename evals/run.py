@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import statistics
 import subprocess
 import sys
@@ -207,7 +208,7 @@ def summarize(cases: list[EvalCase], results: list[CaseResult]) -> Summary:
         prompt_chars_mean=round(statistics.mean(prompt_sizes)) if prompt_sizes else None,
         selected_tables_mean=round(statistics.mean(selected), 2) if selected else None,
         latency_ms_p50=round(statistics.median(latencies), 1) if latencies else None,
-        latency_ms_p95=(round(latencies[int(0.95 * (len(latencies) - 1))], 1)
+        latency_ms_p95=(round(latencies[math.ceil(0.95 * (len(latencies) - 1))], 1)
                         if latencies else None),
         unstable_cases=sorted(cid for cid, n in attempts.items() if 0 < passes[cid] < n),
     )

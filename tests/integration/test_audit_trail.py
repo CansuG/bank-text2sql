@@ -70,9 +70,9 @@ def test_selected_tables_and_prompt_size_are_recorded(
     client: TestClient, db_path: Path, audit_db: Path
 ) -> None:
     sql = "SELECT COUNT(*) AS n FROM customers"
-    wire(db_path, FakeSQLGenerator(sql))
+    wire(db_path, FakeSQLGenerator(sql), schema_retrieval="off")
     client.post(URL, json={"question": "Kaç müşteri var?"})
-    wire(db_path, FakeSQLGenerator(sql), schema_retrieval="lexical")
+    wire(db_path, FakeSQLGenerator(sql))  # lexical is the default
     client.post(URL, json={"question": "Kaç müşteri var?"})
 
     off, lexical = audit_rows(audit_db)

@@ -16,8 +16,8 @@ How it works, the safety layers and the key design decisions: [docs/architecture
       others next), refusals and stated assumptions (done), semantic layer and schema docs
       (done), time parser (done), rule-based guardrail (done), audit logging (done)
 - [ ] Phase 3 – Evaluation set (done, see [evals/](evals/README.md)), then schema RAG
-      measured against it (lexical table selection done, `SCHEMA_RETRIEVAL=lexical`;
-      off by default)
+      measured against it (lexical table selection done and on by default,
+      `SCHEMA_RETRIEVAL=lexical`)
 - [ ] Phase 4 – Productionization: Docker, CI, drop the unused `httpx` dev dependency.
       MCP interface: expose the existing text-to-SQL pipeline as one read-only MCP tool,
       `ask_bank_data(question)`. Existing REST endpoint stays unchanged. Only the entry

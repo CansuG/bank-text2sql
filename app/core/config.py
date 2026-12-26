@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     sql_max_rows: int = Field(default=1000, gt=0)
     # off: every table goes into the prompt. lexical: only the tables the question's
     # Turkish terms point to (app/llm/table_selector.py).
-    schema_retrieval: Literal["off", "lexical"] = "off"
+    schema_retrieval: Literal["off", "lexical"] = "lexical"
 
 
 @lru_cache
