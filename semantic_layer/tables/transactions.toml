@@ -1,6 +1,6 @@
 table = "transactions"
 description = "Transactions on deposit accounts (hesap hareketleri). Amounts are always positive; the direction comes from txn_type."
-synonyms = ["işlem", "hesap hareketi", "para yatırma", "para çekme", "havale", "EFT", "ödeme"]
+synonyms = ["işlem", "hesap hareketi", "para yatırma", "para çekme", "havale", "EFT", "ödeme", "para akışı"]
 rules = [
     "Inflows (giriş) are DEPOSIT and TRANSFER_IN; outflows (çıkış) are WITHDRAWAL, TRANSFER_OUT and PAYMENT. Net flow is inflows minus outflows.",
     "'Havale', 'EFT' or 'transfer' without a direction means both TRANSFER_IN and TRANSFER_OUT; state that in assumptions.",

@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     log_format: Literal["console", "json"] = "console"
     sql_timeout_seconds: float = Field(default=5.0, gt=0)
     sql_max_rows: int = Field(default=1000, gt=0)
+    # off: every table goes into the prompt. lexical: only the tables the question's
+    # Turkish terms point to (app/llm/table_selector.py).
+    schema_retrieval: Literal["off", "lexical"] = "off"
 
 
 @lru_cache

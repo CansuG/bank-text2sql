@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS query_audit (
     error_code     TEXT,
     guardrail_rule TEXT,
     periods        TEXT,                   -- JSON list of resolved periods
+    selected_tables TEXT,                  -- JSON list; NULL when schema retrieval is off
+    prompt_chars   INTEGER,
     llm_provider   TEXT,
     llm_model      TEXT,
     draft_sql      TEXT,                   -- raw LLM SQL, also when it was rejected
@@ -40,6 +42,9 @@ CREATE TABLE IF NOT EXISTS query_audit (
 CREATE INDEX IF NOT EXISTS idx_query_audit_ts ON query_audit (ts);
 CREATE INDEX IF NOT EXISTS idx_query_audit_request ON query_audit (request_id);
 """
+
+# Columns added after the first release: (name, type). Older audit files get them on write.
+_ADDED_COLUMNS = (("selected_tables", "TEXT"), ("prompt_chars", "INTEGER"))
 
 # 10 digits: tax number (VKN); 11 digits: national ID (TCKN). Amounts and years are shorter.
 _IDENTIFIER = re.compile(r"(?<!\d)\d{10,11}(?!\d)")
@@ -55,6 +60,8 @@ class AuditRecord:
     error_code: str | None
     guardrail_rule: str | None
     periods: str | None
+    selected_tables: str | None
+    prompt_chars: int | None
     llm_provider: str | None
     llm_model: str | None
     draft_sql: str | None
@@ -75,6 +82,13 @@ _INSERT = (f"INSERT INTO query_audit ({', '.join(_COLUMNS)}) "
            f"VALUES ({', '.join('?' for _ in _COLUMNS)})")
 
 
+def _add_missing_columns(conn: sqlite3.Connection) -> None:
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(query_audit)")}
+    for name, sql_type in _ADDED_COLUMNS:
+        if name not in existing:
+            conn.execute(f"ALTER TABLE query_audit ADD COLUMN {name} {sql_type}")
+
+
 def write_audit_record(db_path: Path, record: AuditRecord) -> None:
     """Append one record, or raise AuditUnavailableError."""
     values = list(astuple(record))
@@ -86,6 +100,7 @@ def write_audit_record(db_path: Path, record: AuditRecord) -> None:
         try:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
+            _add_missing_columns(conn)
             with conn:
                 conn.execute(_INSERT, values)
         finally:

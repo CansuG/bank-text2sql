@@ -37,7 +37,7 @@ Log lines carry a request id but not the question.
 | API layer | `app/main.py`, `app/api/v1/query.py` | FastAPI app, `POST /api/v1/query` (`query`: runs the pipeline with a `QueryTrace`, then logs `query_completed` and writes the audit record for answers and errors alike), `GET /health`, and the `AppError` handler (`handle_app_error`). Dependencies `get_sql_generator` and `get_settings` can be overridden in tests. |
 | Request context | `request_context` middleware in `app/main.py` | Gives each request a UUID (`request.state.request_id`, bound to structlog context vars, returned as `X-Request-ID`). Turns any exception that is not an `AppError` into `500 INTERNAL_ERROR` in the JSON error format; the traceback goes to the log only. |
 | Logging | `app/core/logging.py` | `configure_logging`: structlog with context vars (request id), log level, UTC ISO timestamps, and `console` or `json` output (`LOG_LEVEL`, `LOG_FORMAT`). Called once in `app/main.py`. |
-| Audit trail | `app/audit/store.py` | `AuditRecord` and `write_audit_record`: one append-only row per query request in the SQLite file at `AUDIT_DB_PATH` (table `query_audit`, WAL mode, busy timeout). `mask_identifiers` replaces 10–11 digit numbers in the question with `[MASKED]`. A failed write raises `AuditUnavailableError` (`503 AUDIT_UNAVAILABLE`). |
+| Audit trail | `app/audit/store.py` | `AuditRecord` and `write_audit_record`: one append-only row per query request in the SQLite file at `AUDIT_DB_PATH` (table `query_audit`, WAL mode, busy timeout). `mask_identifiers` replaces 10–11 digit numbers in the question with `[MASKED]`. Columns added later (`selected_tables`, `prompt_chars`) are added to an older audit file on its next write (`ALTER TABLE ... ADD COLUMN`). A failed write raises `AuditUnavailableError` (`503 AUDIT_UNAVAILABLE`). |
 | Request/response models | `app/schemas/query.py` | `QueryRequest`, `QueryResponse`, `ErrorResponse`. |
 | Config | `app/core/config.py` | `Settings` (pydantic-settings, reads environment and `.env`; template in `.env.example`); `get_settings` is cached. The API key is a `SecretStr` and has no default value. |
 | Error hierarchy | `app/core/exceptions.py` | `AppError` and subclasses. Each class carries an HTTP status, an `error_code` and a Turkish `user_message`. The `detail` text is for logs only. |
@@ -51,9 +51,10 @@ Log lines carry a request id but not the question.
 | Provider selection | `app/llm/factory.py` | `build_sql_generator`: picks the implementation registered for `LLM_PROVIDER` and checks that `LLM_API_KEY` and `LLM_MODEL` are set. |
 | Gemini provider | `app/llm/gemini.py` | `GeminiSQLGenerator` (Google Gen AI SDK, `models.generate_content`). Asks for JSON matching `SQLDraft`'s JSON schema, parses the answer with `parse_sql_draft`, and maps SDK and network errors to `LLMUnavailableError`. `build_gemini_generator` caches one client per configuration. |
 | Prompt template | `app/llm/prompts/text_to_sql.md` | Provider-agnostic prompt with `$schema`, `$semantic`, `$today`, `$data_start`, `$data_end`, `$time_ranges` and `$question` placeholders. Holds the refusal rules, the rule for resolved time ranges (use both bounds as literals, `col >= 'start' AND col < 'end_exclusive'`, no `date('now')`), the fallback rule for open time expressions the parser does not recognise (most recent matching period, gaps in the data named in the assumptions) and the output rules (Turkish explanation, column aliases). |
-| Schema context | `app/llm/schema_context.py` | `build_schema_context` / `load_schema_context`: the schema text the LLM sees, derived from `app/db/schema.sql` with PII columns removed. |
-| Semantic layer | `semantic_layer/tables/<table>.toml`, `app/llm/semantic_layer.py` | One TOML file per table (read with the standard-library `tomllib`): description, Turkish business terms, column notes, the Turkish meaning of coded values, usage rules and example questions with SQL. `load_semantic_layer` parses each file into `TableDoc` and checks it against `app/db/schema.sql`, raising `SemanticLayerError` (see section 4, item 8); every schema table needs a doc. `render_semantic_context` turns the docs into prompt text; `load_semantic_context` caches it. |
-| Pipeline | `app/pipeline/text_to_sql.py` | `run_text_to_sql`: run the guardrail, resolve time expressions, build the prompt context, draft, turn a refusal into its error (`REFUSAL_ERRORS`), validate, check that the SQL uses every resolved period (`check_periods_are_used`), then execute. `QueryTrace` records what each step did (guardrail rule, periods, raw and executed SQL, LLM and SQL timings) for the audit trail, also when a step raises. Code-written period assumptions come first in the result, the LLM's follow. Returns `TextToSQLResult`. `load_data_period` reads the first and last balance date (cached per file and modification time). |
+| Schema context | `app/llm/schema_context.py` | `build_schema_context` / `load_schema_context`: the schema text the LLM sees, derived from `app/db/schema.sql` with PII columns removed. `only` limits it to the given tables. |
+| Table selector | `app/llm/table_selector.py` | `select_tables` (used when `SCHEMA_RETRIEVAL=lexical`; the default `off` sends every table): matches the question against each table's Turkish terms (synonyms, coded-value meanings, Turkish words in parentheses in descriptions; not rules or examples) by word prefix, so suffixes and softened consonants still match ("hesabı" → "hesap"). A synonym scores 3, another multi-word term 2, a single word 2 if only one table uses it, else 1; tables at 2 or more are chosen. `products` comes with `accounts` or `loans` (it holds their product codes), `join_up` adds the fewest tables that connect the chosen ones along foreign keys (ties keep every option), and if nothing matches every table is used. Returns `SelectedTables` (tables, scores, matched terms, added tables, fallback). |
+| Semantic layer | `semantic_layer/tables/<table>.toml`, `app/llm/semantic_layer.py` | One TOML file per table (read with the standard-library `tomllib`): description, Turkish business terms, column notes, the Turkish meaning of coded values, usage rules and example questions with SQL. `load_semantic_layer` parses each file into `TableDoc` and checks it against `app/db/schema.sql`, raising `SemanticLayerError` (see section 4, item 8); every schema table needs a doc. `render_semantic_context` turns the docs into prompt text; `load_table_docs` and `load_semantic_context` cache them (`only` limits the notes to the given tables). |
+| Pipeline | `app/pipeline/text_to_sql.py` | `run_text_to_sql`: run the guardrail, resolve time expressions, build the prompt context, draft, turn a refusal into its error (`REFUSAL_ERRORS`), validate, check that the SQL uses every resolved period (`check_periods_are_used`), then execute. `QueryTrace` records what each step did (guardrail rule, periods, selected tables, prompt size, raw and executed SQL, LLM and SQL timings) for the audit trail, also when a step raises. Code-written period assumptions come first in the result, the LLM's follow. Returns `TextToSQLResult`. `load_data_period` reads the first and last balance date (cached per file and modification time). |
 | Database schema | `app/db/schema.sql` | Tables, CHECK constraints and indexes for the synthetic bank. |
 | Synthetic data generator | `scripts/generate_data.py` | `build_database` and `GeneratorConfig` (seeded, reproducible), plus a post-generation `validate` step. Defaults: 4,500 individual and 500 corporate customers, 2023-01-01 to yesterday (same seed and `end` give the same database). Rows are written in batches of accounts, so memory stays flat. The CLI (`--start`, `--end`, `--individuals`, `--corporates`) writes to `data/generated/bank.db` by default; this folder is gitignored. |
 | Evaluation set | `evals/` | 65 cases in `evals/cases/*.toml` (gold SQL or an expected error code, expected tables, tags), loaded by `load_cases` (`evals/cases.py`). `evals/run.py` runs them through `run_text_to_sql` against the pinned `data/generated/eval.db` with a fixed today (`evals/config.py`); `results_match` (`evals/compare.py`) compares results by value, and `tables_in` extracts the tables a query reads. Reports go to `evals/reports/` (gitignored); the current scores are in `evals/BASELINE.md`. `tests/integration/test_eval_cases.py` checks the cases without an LLM. |
@@ -92,8 +93,10 @@ safety layers in section 4 still block unsafe SQL.
    write, personal-data and off-topic questions with the same errors as an LLM refusal.
    Nothing is read from the database and the LLM is not called.
 4. **Prompt context** (`app/pipeline/text_to_sql.py` → `app/llm/schema_context.py`,
-   `app/llm/semantic_layer.py`). `run_text_to_sql` builds a `PromptContext`: the PII-free
-   schema text and the semantic-layer notes (each built once, then cached), today's date,
+   `app/llm/semantic_layer.py`, `app/llm/table_selector.py`). `run_text_to_sql` builds a
+   `PromptContext`: the PII-free schema text and the semantic-layer notes (each built once
+   per table set, then cached; with `SCHEMA_RETRIEVAL=lexical` only the tables
+   `select_tables` picks), today's date,
    the period the data covers (`load_data_period`) and the time expressions found in the
    question, resolved to exact ranges by `resolve_time_expressions`
    (`app/pipeline/steps/time_parser.py`).
@@ -361,12 +364,16 @@ each reject writes on their own; neither depends on the other.
    baseline 54/63 with `gemini-3.1-flash-lite`; after the period check by meaning and the
    explicit-date parsing, 186/189 over three runs; with month and year edges ("Eylül sonu")
    as one day, 195/195 over three runs on 65 cases (`evals/BASELINE.md`).
-2. **Schema RAG.** The semantic-layer docs are indexed. For each question, hybrid retrieval
-   (keyword match plus embedding similarity) selects the relevant tables, and foreign keys
-   add the tables needed for joins. Only those tables' PII-free schema goes to the LLM,
-   replacing the full schema from `load_schema_context()`. The safety layers do not change.
-   While the schema stays small (6 tables today), sending the full schema remains the
-   default; retrieval is switched on only when the evaluation set shows a gain.
+2. **Schema RAG.** First step done: lexical table selection (`app/llm/table_selector.py`,
+   `SCHEMA_RETRIEVAL=lexical`), no embeddings. The question's words are matched against
+   the semantic-layer terms, foreign keys add the tables needed for joins, and only those
+   tables' schema and notes go to the LLM. The safety layers do not change. It keeps every
+   needed table on the 55 evaluation questions, the 12 semantic-layer examples and 20
+   held-out questions written before the selector (`evals/retrieval_holdout.toml`, not used
+   to tune it), with about 2.1 of 6 tables per question; the prompt is about half as long.
+   `SCHEMA_RETRIEVAL=off` (full schema) stays the default until the evaluation results are
+   reviewed (`evals/BASELINE.md`). Embedding similarity is added only if lexical selection
+   starts missing tables as the schema grows.
 
 **Planned (Phase 4):** Docker, CI and productionization. `google-genai` already installs
 `httpx2`, which the Starlette test client now uses, so the old `httpx` dev dependency can be

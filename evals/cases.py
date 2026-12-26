@@ -8,7 +8,7 @@ from typing import Annotated, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from evals.config import CASES_DIR
+from evals.config import CASES_DIR, RETRIEVAL_HOLDOUT_PATH
 
 CaseId = Annotated[str, StringConstraints(pattern=r"^[a-z]+-\d{3}$")]
 
@@ -66,3 +66,19 @@ def load_cases(cases_dir: Path = CASES_DIR) -> list[EvalCase]:
     if duplicates:
         raise ValueError(f"duplicate case ids: {duplicates}")
     return cases
+
+
+class RetrievalCase(BaseModel):
+    """A held-out question for the table selector: the tables a correct query needs."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: CaseId
+    question: str = Field(min_length=1, max_length=500)
+    tables: list[str] = Field(min_length=1)
+
+
+def load_retrieval_holdout(path: Path = RETRIEVAL_HOLDOUT_PATH) -> list[RetrievalCase]:
+    with path.open("rb") as file:
+        data = tomllib.load(file)
+    return [RetrievalCase.model_validate(item) for item in data.get("case", [])]

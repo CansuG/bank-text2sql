@@ -16,13 +16,20 @@ from app.db.connection import PII_COLUMNS
 SCHEMA_SQL_PATH = Path(__file__).resolve().parent.parent / "db" / "schema.sql"
 
 
-def build_schema_context(schema_sql: str, hidden: frozenset[tuple[str, str]]) -> str:
+def build_schema_context(
+    schema_sql: str,
+    hidden: frozenset[tuple[str, str]],
+    only: frozenset[str] | None = None,
+) -> str:
+    """CREATE TABLE statements without PII; with `only`, just those tables (schema order)."""
     tables: list[str] = []
     for statement in sqlglot.parse(schema_sql, read="sqlite"):
         if not (isinstance(statement, exp.Create) and statement.kind == "TABLE"):
             continue
         schema = statement.this
         table = schema.this.name
+        if only is not None and table not in only:
+            continue
         hidden_cols = {col for tbl, col in hidden if tbl == table}
 
         def is_hidden(node: exp.Expression, cols: set[str] = hidden_cols) -> bool:
@@ -36,5 +43,5 @@ def build_schema_context(schema_sql: str, hidden: frozenset[tuple[str, str]]) ->
 
 
 @lru_cache
-def load_schema_context() -> str:
-    return build_schema_context(SCHEMA_SQL_PATH.read_text(encoding="utf-8"), PII_COLUMNS)
+def load_schema_context(only: frozenset[str] | None = None) -> str:
+    return build_schema_context(SCHEMA_SQL_PATH.read_text(encoding="utf-8"), PII_COLUMNS, only)

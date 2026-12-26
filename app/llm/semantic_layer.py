@@ -164,8 +164,16 @@ def render_semantic_context(docs: tuple[TableDoc, ...]) -> str:
 
 
 @lru_cache
-def load_semantic_context() -> str:
-    docs = load_semantic_layer(
+def load_table_docs() -> tuple[TableDoc, ...]:
+    return load_semantic_layer(
         SEMANTIC_LAYER_DIR, SCHEMA_SQL_PATH.read_text(encoding="utf-8"), PII_COLUMNS
     )
-    return render_semantic_context(docs)
+
+
+@lru_cache
+def load_semantic_context(only: frozenset[str] | None = None) -> str:
+    """The rendered notes for every table, or with `only`, just those tables."""
+    docs = load_table_docs()
+    return render_semantic_context(
+        docs if only is None else tuple(d for d in docs if d.table in only)
+    )

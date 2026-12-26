@@ -1,0 +1,106 @@
+# Held-out questions for the table selector (app/llm/table_selector.py).
+#
+# Written before the selector, and not used to tune it: they show whether the selector
+# works on questions it was not shaped around. Each lists the tables a correct query
+# needs; the selector must return at least these. No gold SQL, so no LLM is involved.
+# Do not edit these to make the selector pass; add new questions instead.
+
+[[case]]
+id = "hold-001"
+question = "Ankara'daki kurumsal müşteri sayısı"
+tables = ["customers"]
+
+[[case]]
+id = "hold-002"
+question = "Geçen yıl kullandırılan ticari kredilerin ortalama vadesi"
+tables = ["loans", "products"]
+
+[[case]]
+id = "hold-003"
+question = "Mobil bankacılıkta en çok yapılan işlem türü hangisi?"
+tables = ["transactions"]
+
+[[case]]
+id = "hold-004"
+question = "Vadesiz hesaplarda güncel ortalama bakiye"
+tables = ["account_daily_balances", "accounts", "products"]
+
+[[case]]
+id = "hold-005"
+question = "Yüksek riskli müşterilerin kredi sayısı"
+tables = ["loans", "customers"]
+
+[[case]]
+id = "hold-006"
+question = "Hangi şehirde en çok para çekme işlemi yapılıyor?"
+tables = ["transactions", "accounts", "customers"]
+
+[[case]]
+id = "hold-007"
+question = "2024'te açılıp aynı yıl kapanan hesap sayısı"
+tables = ["accounts"]
+
+[[case]]
+id = "hold-008"
+question = "Faiz oranı yüzde 50'nin üzerindeki krediler kaç tane?"
+tables = ["loans"]
+
+[[case]]
+id = "hold-009"
+question = "Mikro işletmelerin güncel toplam mevduatı"
+tables = ["account_daily_balances", "accounts", "customers"]
+
+[[case]]
+id = "hold-010"
+question = "İptal edilen kredilerin toplam tutarı"
+tables = ["loans"]
+
+[[case]]
+id = "hold-011"
+question = "Bireysel müşterilerin ATM kullanım sayısı"
+tables = ["transactions", "accounts", "customers"]
+
+[[case]]
+id = "hold-012"
+question = "Ürün kataloğunda kaç mevduat ürünü var?"
+tables = ["products"]
+
+[[case]]
+id = "hold-013"
+question = "Son 30 günde gelen EFT tutarı"
+tables = ["transactions"]
+
+[[case]]
+id = "hold-014"
+question = "Taşıt kredisi kullanan müşterilerin şehir dağılımı"
+tables = ["loans", "products", "customers"]
+
+[[case]]
+id = "hold-015"
+question = "Ocak ayında görülen en yüksek günlük bakiye ne kadardı?"
+tables = ["account_daily_balances"]
+
+[[case]]
+id = "hold-016"
+question = "Müşteri başına ortalama hesap sayısı"
+tables = ["accounts"]
+
+[[case]]
+id = "hold-017"
+question = "Şubeden yapılan para yatırma işlemlerinin ortalama tutarı"
+tables = ["transactions"]
+
+[[case]]
+id = "hold-018"
+question = "Özel bankacılık segmentindeki müşterilerin kredi hacmi"
+tables = ["loans", "customers"]
+
+[[case]]
+id = "hold-019"
+question = "Kapalı hesapların ürünlere göre dağılımı"
+tables = ["accounts", "products"]
+
+[[case]]
+id = "hold-020"
+question = "Konut kredisi faiz oranlarının en düşük ve en yüksek değeri"
+tables = ["loans", "products"]

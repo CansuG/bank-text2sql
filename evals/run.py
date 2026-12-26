@@ -6,6 +6,7 @@ Usage:
     uv run python -m evals.run --tag time          # only cases with this tag
     uv run python -m evals.run --case time-003     # one case
     uv run python -m evals.run --delay 2           # seconds between LLM calls (rate limits)
+    uv run python -m evals.run --retrieval lexical # only the selected tables in the prompt
 
 The pipeline is called directly (no HTTP, no audit trail) with the pinned database and
 today's date from evals/config.py. A summary is printed and the full report is written to
@@ -58,6 +59,8 @@ class CaseResult:
     sql: str | None = None
     tables_expected: list[str] = field(default_factory=list)
     tables_got: list[str] = field(default_factory=list)
+    selected_tables: list[str] | None = None  # None: retrieval off
+    prompt_chars: int | None = None
     llm_ms: float | None = None
     total_ms: float = 0.0
     detail: str = ""
@@ -109,6 +112,7 @@ def run_case(
         case_id=case.id, category=case.category, attempt=attempt, passed=False, outcome="",
         error_code=error.error_code if error else None, guardrail_rule=trace.guardrail_rule,
         sql=sql, tables_expected=sorted(case.tables), tables_got=_tables(sql),
+        selected_tables=trace.selected_tables, prompt_chars=trace.prompt_chars,
         llm_ms=trace.llm_ms, total_ms=total_ms, detail=error.detail if error else "",
     )
 
@@ -161,6 +165,8 @@ class Summary:
     tables_exact: int
     tables_total: int
     table_recall_mean: float | None
+    prompt_chars_mean: float | None  # cases that reached the LLM
+    selected_tables_mean: float | None  # retrieval on only
     latency_ms_p50: float | None  # cases that reached the LLM
     latency_ms_p95: float | None
     unstable_cases: list[str]  # passed in some repeats, failed in others
@@ -178,6 +184,8 @@ def summarize(cases: list[EvalCase], results: list[CaseResult]) -> Summary:
     recalls = [len(set(r.tables_expected) & set(r.tables_got)) / len(r.tables_expected)
                for r in with_tables]
     latencies = sorted(r.total_ms for r in results if r.llm_ms is not None)
+    prompt_sizes = [r.prompt_chars for r in results if r.prompt_chars is not None]
+    selected = [len(r.selected_tables) for r in results if r.selected_tables is not None]
     passes = Counter(r.case_id for r in results if r.passed)
     attempts = Counter(r.case_id for r in results)
     return Summary(
@@ -196,6 +204,8 @@ def summarize(cases: list[EvalCase], results: list[CaseResult]) -> Summary:
         tables_exact=sum(set(r.tables_expected) == set(r.tables_got) for r in with_tables),
         tables_total=len(with_tables),
         table_recall_mean=round(statistics.mean(recalls), 3) if recalls else None,
+        prompt_chars_mean=round(statistics.mean(prompt_sizes)) if prompt_sizes else None,
+        selected_tables_mean=round(statistics.mean(selected), 2) if selected else None,
         latency_ms_p50=round(statistics.median(latencies), 1) if latencies else None,
         latency_ms_p95=(round(latencies[int(0.95 * (len(latencies) - 1))], 1)
                         if latencies else None),
@@ -206,7 +216,7 @@ def summarize(cases: list[EvalCase], results: list[CaseResult]) -> Summary:
 def print_summary(summary: Summary, results: list[CaseResult], meta: dict[str, object]) -> None:
     s = summary
     print(f"\nModel {meta['provider']}/{meta['model']}, commit {meta['commit']}, "
-          f"today {meta['today']}, repeat {meta['repeat']}")
+          f"today {meta['today']}, repeat {meta['repeat']}, retrieval {meta['retrieval']}")
     print(f"Overall:   {s.passed}/{s.total} ({_pct(s.passed, s.total)})")
     print(f"Answers:   {s.answers_passed}/{s.answers_total} "
           f"({_pct(s.answers_passed, s.answers_total)})   "
@@ -215,6 +225,8 @@ def print_summary(summary: Summary, results: list[CaseResult], meta: dict[str, o
           f"({_pct(s.refusals_passed, s.refusals_total)})   missed: {s.missed_refusals}")
     print(f"Tables:    exact {s.tables_exact}/{s.tables_total} "
           f"({_pct(s.tables_exact, s.tables_total)}), mean recall {s.table_recall_mean}")
+    print(f"Prompt:    mean {s.prompt_chars_mean} chars, "
+          f"mean selected tables {s.selected_tables_mean}")
     print(f"Latency:   p50 {s.latency_ms_p50} ms, p95 {s.latency_ms_p95} ms (LLM cases)")
     print("\nCategory        passed")
     for name, (passed, total) in s.categories.items():
@@ -248,6 +260,8 @@ def main() -> None:
     parser.add_argument("--tag", action="append", default=[], help="only cases with this tag")
     parser.add_argument("--case", action="append", default=[], help="only this case id")
     parser.add_argument("--delay", type=float, default=0.0, help="seconds between cases")
+    parser.add_argument("--retrieval", choices=["off", "lexical"],
+                        help="override SCHEMA_RETRIEVAL for this run")
     args = parser.parse_args()
 
     if not EVAL_DB_PATH.is_file() or load_data_period(EVAL_DB_PATH) != (EVAL_DATA_START,
@@ -263,14 +277,17 @@ def main() -> None:
     if not cases:
         sys.exit("no cases selected")
 
-    settings = get_settings().model_copy(update={"bank_db_path": EVAL_DB_PATH})
+    update: dict[str, object] = {"bank_db_path": EVAL_DB_PATH}
+    if args.retrieval:
+        update["schema_retrieval"] = args.retrieval
+    settings = get_settings().model_copy(update=update)
     generator = build_sql_generator(settings)
     meta: dict[str, object] = {
         "started": datetime.now(UTC).isoformat(timespec="seconds"),
         "provider": settings.llm_provider, "model": settings.llm_model,
         "commit": _git_commit(), "today": EVAL_TODAY.isoformat(),
         "data": [EVAL_DATA_START.isoformat(), EVAL_DATA_END.isoformat()],
-        "repeat": args.repeat, "cases": len(cases),
+        "repeat": args.repeat, "cases": len(cases), "retrieval": settings.schema_retrieval,
     }
 
     results: list[CaseResult] = []
@@ -289,7 +306,8 @@ def main() -> None:
     print_summary(summary, results, meta)
     REPORTS_DIR.mkdir(exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    path = REPORTS_DIR / f"{stamp}_{settings.llm_model or 'model'}.json"
+    path = REPORTS_DIR / (f"{stamp}_{settings.llm_model or 'model'}"
+                          f"_{settings.schema_retrieval}.json")
     path.write_text(json.dumps(
         {"meta": meta, "summary": asdict(summary), "results": [asdict(r) for r in results]},
         ensure_ascii=False, indent=2,

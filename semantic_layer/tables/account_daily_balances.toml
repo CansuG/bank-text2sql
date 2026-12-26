@@ -1,6 +1,6 @@
 table = "account_daily_balances"
 description = "End-of-day balance snapshot of deposit accounts, one row per account per day. The source for every balance question."
-synonyms = ["bakiye", "gün sonu bakiyesi", "ortalama bakiye", "mevduat hacmi", "toplam mevduat"]
+synonyms = ["bakiye", "gün sonu bakiyesi", "ortalama bakiye", "mevduat hacmi", "toplam mevduat", "mevduat toplamı"]
 rules = [
     "Use this table, not transactions, for balance and average balance questions.",
     "Balances are snapshots: never add up one account's balances across days. Total deposits at a point in time is SUM(balance) on a single balance_date, for example the last day of the period.",

@@ -12,4 +12,5 @@ GENERATE_COMMAND = (
     "--individuals 900 --corporates 100 --start 2024-01-01 --end 2026-12-25 --force"
 )
 CASES_DIR = Path(__file__).resolve().parent / "cases"
+RETRIEVAL_HOLDOUT_PATH = Path(__file__).resolve().parent / "retrieval_holdout.toml"
 REPORTS_DIR = Path(__file__).resolve().parent / "reports"

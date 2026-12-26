@@ -11,13 +11,14 @@ rules = [
 values = { INDIVIDUAL = "bireysel, gerçek kişi", CORPORATE = "kurumsal, tüzel kişi, şirket, firma" }
 
 [columns.segment]
-description = "Allowed values depend on customer_type: MASS, AFFLUENT, PRIVATE for individuals; MICRO, SME, COMMERCIAL, CORPORATE for corporates."
+description = "Customer segment (segment). Allowed values depend on customer_type: MASS, AFFLUENT, PRIVATE for individuals; MICRO, SME, COMMERCIAL, CORPORATE for corporates."
 values = { MASS = "kitle (bireysel)", AFFLUENT = "varlıklı (affluent)", PRIVATE = "özel bankacılık (private)", MICRO = "mikro işletme", SME = "KOBİ, küçük ve orta ölçekli işletme", COMMERCIAL = "ticari", CORPORATE = "kurumsal segment, büyük şirketler" }
 
 [columns.city]
-description = "Turkish city name with Turkish letters, for example 'İstanbul', 'İzmir', 'Diyarbakır'."
+description = "City (şehir, il): Turkish city name with Turkish letters, for example 'İstanbul', 'İzmir', 'Diyarbakır'."
 
 [columns.risk_band]
+description = "Risk band (risk grubu, risk seviyesi)."
 values = { LOW = "düşük risk", MEDIUM = "orta risk", HIGH = "yüksek risk" }
 
 [columns.onboarding_date]

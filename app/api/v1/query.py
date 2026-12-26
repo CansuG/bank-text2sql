@@ -84,6 +84,9 @@ def query(
                  for p in trace.periods],
                 ensure_ascii=False,
             ) if trace.periods else None,
+            selected_tables=(json.dumps(trace.selected_tables)
+                             if trace.selected_tables is not None else None),
+            prompt_chars=trace.prompt_chars,
             llm_provider=settings.llm_provider if trace.llm_ms is not None else None,
             llm_model=settings.llm_model if trace.llm_ms is not None else None,
             draft_sql=trace.draft_sql,

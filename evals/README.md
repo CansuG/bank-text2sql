@@ -16,6 +16,7 @@ uv run python -m evals.run --repeat 3        # stability: each case three times
 uv run python -m evals.run --tag time        # only cases with a tag
 uv run python -m evals.run --case time-008   # one case
 uv run python -m evals.run --delay 2         # seconds between cases, for rate limits
+uv run python -m evals.run --retrieval lexical  # override SCHEMA_RETRIEVAL for the run
 ```
 
 The run calls the pipeline directly (no HTTP, no audit trail) with the pinned database and
@@ -59,3 +60,11 @@ with `--repeat` the cases that passed only sometimes.
 
 Changing a case, the database or "today" changes the scores: update BASELINE.md in the
 same commit.
+
+## Table selector holdout
+
+`retrieval_holdout.toml` holds 20 questions with only the tables a correct query needs,
+written before the table selector (`app/llm/table_selector.py`) and not used to tune it.
+`tests/unit/test_table_selector_recall.py` checks that the selector keeps those tables, for
+these questions, the evaluation cases and the semantic-layer examples. Do not edit the
+holdout to make the selector pass; add new questions instead.

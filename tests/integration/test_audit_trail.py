@@ -34,8 +34,9 @@ def client() -> Iterator[TestClient]:
     app.dependency_overrides.clear()
 
 
-def wire(db_path: Path, generator: SQLGenerator) -> None:
-    settings = Settings(_env_file=None, bank_db_path=db_path, llm_model="test-model")
+def wire(db_path: Path, generator: SQLGenerator, **overrides: object) -> None:
+    settings = Settings(_env_file=None, bank_db_path=db_path, llm_model="test-model",
+                        **overrides)  # type: ignore[arg-type]
     app.dependency_overrides[get_sql_generator] = lambda: generator
     app.dependency_overrides[get_settings] = lambda: settings
 
@@ -63,6 +64,21 @@ def test_answer_is_recorded_without_result_rows(
     assert (row["row_count"], row["truncated"]) == (2, 0)
     assert row["llm_ms"] is not None and row["sql_ms"] is not None
     assert "INDIVIDUAL" not in json.dumps(dict(row))  # result values are never stored
+
+
+def test_selected_tables_and_prompt_size_are_recorded(
+    client: TestClient, db_path: Path, audit_db: Path
+) -> None:
+    sql = "SELECT COUNT(*) AS n FROM customers"
+    wire(db_path, FakeSQLGenerator(sql))
+    client.post(URL, json={"question": "Kaç müşteri var?"})
+    wire(db_path, FakeSQLGenerator(sql), schema_retrieval="lexical")
+    client.post(URL, json={"question": "Kaç müşteri var?"})
+
+    off, lexical = audit_rows(audit_db)
+    assert off["selected_tables"] is None
+    assert json.loads(lexical["selected_tables"]) == ["customers"]
+    assert 0 < lexical["prompt_chars"] < off["prompt_chars"]
 
 
 def test_guardrail_refusal_is_recorded_with_its_rule(

@@ -1,4 +1,5 @@
-"""Text-to-SQL pipeline: guardrail -> resolve periods -> draft (LLM) -> validate -> execute.
+"""Text-to-SQL pipeline: guardrail -> resolve periods -> pick tables -> draft (LLM) ->
+validate -> execute.
 
 Only the draft step is non-deterministic. Everything after it is plain code, and a
 failure at any step raises an AppError subclass that the API turns into a response.
@@ -20,9 +21,10 @@ from app.core.exceptions import (
     WriteRequestError,
 )
 from app.db.connection import QueryResult, execute_readonly_query
-from app.llm.base import PromptContext, RefusalReason, SQLGenerator
+from app.llm.base import PromptContext, RefusalReason, SQLGenerator, render_text_to_sql_prompt
 from app.llm.schema_context import load_schema_context
 from app.llm.semantic_layer import load_semantic_context
+from app.llm.table_selector import select_tables
 from app.pipeline.steps.guardrail import check_question
 from app.pipeline.steps.period_check import check_periods_are_used
 from app.pipeline.steps.sql_validator import validate_sql
@@ -57,6 +59,8 @@ class QueryTrace:
 
     guardrail_rule: str | None = None
     periods: list[ResolvedPeriod] = field(default_factory=list)
+    selected_tables: list[str] | None = None  # None: retrieval off, every table in the prompt
+    prompt_chars: int | None = None
     draft_sql: str | None = None  # raw LLM SQL, before validation
     executed_sql: str | None = None  # validated SQL sent to the database
     llm_ms: float | None = None
@@ -125,14 +129,20 @@ def run_text_to_sql(
     data_start, data_end = load_data_period(settings.bank_db_path)
     periods = resolve_time_expressions(question, today)
     trace.periods = periods
+    only: frozenset[str] | None = None
+    if settings.schema_retrieval == "lexical":
+        selection = select_tables(question)
+        trace.selected_tables = list(selection.tables)
+        only = None if selection.fallback else frozenset(selection.tables)
     context = PromptContext(
-        schema=load_schema_context(),
-        semantic=load_semantic_context(),
+        schema=load_schema_context(only),
+        semantic=load_semantic_context(only),
         today=today,
         data_start=data_start,
         data_end=data_end,
         time_ranges=format_time_ranges(periods),
     )
+    trace.prompt_chars = len(render_text_to_sql_prompt(question, context))
     started = time.perf_counter()
     try:
         draft = generator.generate(question, context)
