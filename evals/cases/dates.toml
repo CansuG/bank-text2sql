@@ -1,39 +1,30 @@
-# Explicit dates the time parser does not handle. They are left to the LLM, but the parser
-# currently also matches the year or month inside them and resolves the wrong period, so
-# the period check rejects a correct query. period_check = false marks that known gap.
+# Explicit dates: numeric, ISO, day and month name, and day ranges. The time parser resolves
+# them to exact days, so the gold SQL uses those bounds like every other time case.
 
 [[case]]
 id = "dates-001"
 question = "01.03.2025 tarihinde kaç hesap açıldı?"
 tags = ["explicit_date"]
 tables = ["accounts"]
-period_check = false
 gold_sql = "SELECT COUNT(*) FROM accounts WHERE open_date = '2025-03-01'"
-notes = "Parser resolves '2025' to the whole year."
 
 [[case]]
 id = "dates-002"
 question = "1-15 Mart 2025 arasında yapılan işlem sayısı"
 tags = ["explicit_date", "range"]
 tables = ["transactions"]
-period_check = false
 gold_sql = "SELECT COUNT(*) FROM transactions WHERE txn_ts >= '2025-03-01' AND txn_ts < '2025-03-16'"
-notes = "Parser resolves 'Mart 2025' to the whole month."
 
 [[case]]
 id = "dates-003"
 question = "2025-06-30 itibarıyla toplam mevduat bakiyesi"
 tags = ["explicit_date", "balance"]
 tables = ["account_daily_balances"]
-period_check = false
 gold_sql = "SELECT ROUND(SUM(balance), 2) FROM account_daily_balances WHERE balance_date = '2025-06-30'"
-notes = "Parser resolves '2025' (inside the ISO date) to the whole year."
 
 [[case]]
 id = "dates-004"
 question = "15 Ocak 2026 günü yapılan işlem sayısı"
 tags = ["explicit_date"]
 tables = ["transactions"]
-period_check = false
 gold_sql = "SELECT COUNT(*) FROM transactions WHERE txn_ts >= '2026-01-15' AND txn_ts < '2026-01-16'"
-notes = "Parser resolves 'Ocak 2026' to the whole month."

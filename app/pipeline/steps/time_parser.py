@@ -11,6 +11,10 @@ Conventions:
     * A month, quarter or "this ..." period that is still running ends today.
     * A month or quarter without a year means the most recent one that starts on or
       before today.
+    * Explicit dates ("01.03.2025", "2025-06-30", "15 Ocak 2026", "1-15 Mart 2025",
+      "01.03.2025 - 15.03.2025") are resolved before anything else, so the year or month
+      inside them is not read as a whole year or month. A day and month without a year
+      means the most recent such day; an impossible date is left to the LLM.
     * Expressions that are not recognised are left to the LLM and its prompt rule.
 """
 
@@ -41,6 +45,9 @@ _MONTH = "(" + "|".join(MONTHS) + ")"
 _NUMBER = r"(\d{1,3}|" + "|".join(sorted(NUMBER_WORDS, key=len, reverse=True)) + ")"
 _UNIT = r"(gün|hafta|ay|yıl|sene)"
 _QUARTER = r"(?:([1-4])\.?|(" + "|".join(QUARTER_WORDS) + r"))\s*çeyrek"
+# A numeric date: 01.03.2025, 1/3/2025, 01-03-2025 or 2025-03-01.
+_NUMERIC_DATE = r"(?:\d{1,2}[./-]\d{1,2}[./-]20\d{2}|20\d{2}-\d{1,2}-\d{1,2})"
+_RANGE_JOIN = r"(?:\s*[-–]\s*|\s+ile\s+)"
 
 
 @dataclass(frozen=True)
@@ -135,11 +142,67 @@ def _quarter_number(digit: str | None, word: str | None) -> int:
     return int(digit) if digit else QUARTER_WORDS[word or ""]
 
 
-# Each rule: (pattern, resolver(match, today) -> (start, end)). Rules are tried in order and
-# a matched span is masked, so "Eylül 2025" is one period, not a month and a year.
-Resolver = Callable[[re.Match[str], date], tuple[date, date]]
+def _make_date(year: int, month: int, day: int) -> date | None:
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def _numeric_date(text: str) -> date | None:
+    parts = [int(x) for x in re.split(r"[./-]", text)]
+    if parts[0] >= 2000:  # 2025-03-01
+        return _make_date(parts[0], parts[1], parts[2])
+    return _make_date(parts[2], parts[1], parts[0])  # 01.03.2025 is day.month.year
+
+
+def _numeric_range(m: re.Match[str], today: date) -> tuple[date, date] | None:
+    first, last = _numeric_date(m[1]), _numeric_date(m[2])
+    return (first, last) if first and last and first <= last else None
+
+
+def _numeric_day(m: re.Match[str], today: date) -> tuple[date, date] | None:
+    day = _numeric_date(m[1])
+    return (day, day) if day else None
+
+
+def _year_for(month: int, day: int, year: str | None, today: date) -> int:
+    """The given year, or the most recent year in which month/day is not after today."""
+    if year:
+        return int(year)
+    candidate = _make_date(today.year, month, min(day, 28))
+    return today.year if candidate and (month, day) <= (today.month, today.day) else today.year - 1
+
+
+def _named_day(m: re.Match[str], today: date) -> tuple[date, date] | None:
+    month = MONTHS.index(m[2]) + 1
+    day = _make_date(_year_for(month, int(m[1]), m[3], today), month, int(m[1]))
+    return (day, day) if day else None
+
+
+def _named_day_range(m: re.Match[str], today: date) -> tuple[date, date] | None:
+    month = MONTHS.index(m[3]) + 1
+    year = int(m[4]) if m[4] else (today.year if month <= today.month else today.year - 1)
+    first, last = _make_date(year, month, int(m[1])), _make_date(year, month, int(m[2]))
+    if not (first and last and first <= last):
+        return None
+    return _clip(first, last, today)
+
+
+# Each rule: (pattern, resolver(match, today) -> (start, end) or None). Rules are tried in
+# order and a matched span is masked, so "Eylül 2025" is one period, not a month and a year.
+# A resolver returns None for an impossible date: the span is masked, no period is made.
+Resolver = Callable[[re.Match[str], date], tuple[date, date] | None]
 
 _RULES: list[tuple[re.Pattern[str], Resolver]] = [
+    # Explicit dates first: their year and month must not be read on their own.
+    (re.compile(rf"{_START}({_NUMERIC_DATE}){_SUFFIX}{_RANGE_JOIN}({_NUMERIC_DATE}){_SUFFIX}"
+                rf"{_END}"), _numeric_range),
+    (re.compile(rf"{_START}({_NUMERIC_DATE}){_SUFFIX}{_END}"), _numeric_day),
+    (re.compile(rf"{_START}(\d{{1,2}}){_RANGE_JOIN}(\d{{1,2}})\s+{_MONTH}{_SUFFIX}"
+                rf"(?:\s+{_YEAR}{_SUFFIX})?{_END}"), _named_day_range),
+    (re.compile(rf"{_START}(\d{{1,2}})\s+{_MONTH}{_SUFFIX}(?:\s+{_YEAR}{_SUFFIX})?{_END}"),
+     _named_day),
     (re.compile(rf"{_START}son\s+{_NUMBER}\s+{_UNIT}{_SUFFIX}{_END}"),
      lambda m, t: _rolling(m[1], m[2], t)),
     (re.compile(rf"{_START}son\s+(hafta|ay|yıl|sene){_SUFFIX}{_END}"),
@@ -176,9 +239,11 @@ def resolve_time_expressions(question: str, today: date) -> list[ResolvedPeriod]
     found: list[tuple[int, ResolvedPeriod]] = []
     for pattern, resolve in _RULES:
         for match in pattern.finditer(text):
-            start, end = resolve(match, today)
+            resolved = resolve(match, today)
             span = match.span()
-            found.append((span[0], ResolvedPeriod(question[span[0]:span[1]], start, end)))
+            if resolved is not None:
+                start, end = resolved
+                found.append((span[0], ResolvedPeriod(question[span[0]:span[1]], start, end)))
             text = text[:span[0]] + " " * (span[1] - span[0]) + text[span[1]:]
     return [period for _, period in sorted(found, key=lambda item: item[0])]
 

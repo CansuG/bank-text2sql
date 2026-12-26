@@ -24,6 +24,7 @@ from app.llm.base import PromptContext, RefusalReason, SQLGenerator
 from app.llm.schema_context import load_schema_context
 from app.llm.semantic_layer import load_semantic_context
 from app.pipeline.steps.guardrail import check_question
+from app.pipeline.steps.period_check import check_periods_are_used
 from app.pipeline.steps.sql_validator import validate_sql
 from app.pipeline.steps.time_parser import (
     ResolvedPeriod,
@@ -103,20 +104,6 @@ def period_assumptions(
     sentences = [p.assumption for p in periods]
     note = coverage_note(periods, data_start, data_end, today)
     return [*sentences, note] if note else sentences
-
-
-def check_periods_are_used(sql: str, periods: list[ResolvedPeriod]) -> None:
-    """Reject SQL that does not filter on every resolved period's exact bounds.
-
-    A query over the wrong period would return a plausible but wrong number, which is
-    worse than no answer.
-    """
-    for p in periods:
-        bounds = (f"'{p.start.isoformat()}'", f"'{p.end_exclusive.isoformat()}'")
-        if not all(bound in sql for bound in bounds):
-            raise LLMOutputError(
-                f"SQL does not use the resolved period for {p.text!r}: {' and '.join(bounds)}"
-            )
 
 
 def run_text_to_sql(

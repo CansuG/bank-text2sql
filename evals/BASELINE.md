@@ -3,6 +3,41 @@
 Latest full run of the evaluation set. Update this file in the same commit as any change
 that moves the scores (prompt, pipeline, cases, provider or model).
 
+## 2026-12-26: period check by meaning, explicit dates parsed (63 cases, repeat 3)
+
+- Code: commit f22ec55 plus the fix: `app/pipeline/steps/period_check.py` compares SQL date
+  bounds by meaning; the time parser resolves explicit dates first; the semantic layer says
+  not to add status filters the question does not ask for.
+- Model: `gemini/gemini-3.1-flash-lite`, each case three times (`--repeat 3`).
+- Database: `eval.db` (seed 42, 1,000 customers, 2024-01-01 to 2026-12-25), today 2026-12-26.
+
+| Measure | Before (v1, 1 run) | Now (3 runs) |
+|---|---|---|
+| Overall | 54/63 (85.7%) | 186/189 (98.4%) |
+| Answer cases | 44/53 (83.0%) | 156/159 (98.1%), no answerable question refused |
+| Refusal cases | 10/10 | 30/30, none missed |
+| Tables, exact match | 50/53 (94.3%) | 151/159 (95.0%), mean recall 1.0 |
+| Latency | p50 1.1 s | p50 0.9 s; p95 21 s from 30 retries after provider overload (503) |
+| Unstable cases | (not measured) | none: every case gave the same outcome in all three runs |
+
+| Category | Before | Now |
+|---|---|---|
+| balance | 6/6 | 15/18 |
+| basic | 8/8 | 24/24 |
+| dates | 0/4 | 12/12 |
+| join | 7/8 | 24/24 |
+| rank | 5/5 | 15/15 |
+| refuse | 10/10 | 30/30 |
+| terms | 9/10 | 30/30 |
+| time | 9/12 | 36/36 |
+
+### Remaining failure
+
+`balance-002` ("Eylül sonu itibarıyla vadeli mevduat toplamı", 3 of 3 runs): the model
+writes `balance_date = '2026-09-30'`, which is correct, but the parser resolves "Eylül" to
+the whole month, so the period check expects bounds 2026-09-01 and 2026-10-01. Fix
+candidate: resolve "<ay> sonu" / "<ay> başı" to a single day.
+
 ## 2026-12-26: eval set v1 (63 cases)
 
 - Code: commit 9d9949b plus the evaluation set itself (no pipeline change).

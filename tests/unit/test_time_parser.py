@@ -4,13 +4,12 @@ from datetime import date
 
 import pytest
 
-from app.core.exceptions import LLMOutputError
 from app.pipeline.steps.time_parser import (
     ResolvedPeriod,
     coverage_note,
     resolve_time_expressions,
 )
-from app.pipeline.text_to_sql import check_periods_are_used, format_time_ranges
+from app.pipeline.text_to_sql import format_time_ranges
 
 TODAY = date(2026, 12, 26)  # a Saturday
 
@@ -55,6 +54,19 @@ def periods(question: str, today: date = TODAY) -> list[tuple[str, str, str]]:
                                   ("2024 Eylül", "2024-09-01", "2024-09-30")]),
     ("geçen ay ve bu yıl", [("geçen ay", "2026-11-01", "2026-11-30"),
                             ("bu yıl", "2026-01-01", "2026-12-26")]),
+    # Explicit dates: their year or month is not read on its own.
+    ("01.03.2025 tarihinde", [("01.03.2025", "2025-03-01", "2025-03-01")]),
+    ("1/3/2025", [("1/3/2025", "2025-03-01", "2025-03-01")]),
+    ("2025-06-30 itibarıyla", [("2025-06-30", "2025-06-30", "2025-06-30")]),
+    ("15 Ocak 2026 günü", [("15 Ocak 2026", "2026-01-15", "2026-01-15")]),
+    ("15 Ocak'ta", [("15 Ocak'ta", "2026-01-15", "2026-01-15")]),
+    ("27 Aralık", [("27 Aralık", "2025-12-27", "2025-12-27")]),     # not yet this year
+    ("1-15 Mart 2025 arasında", [("1-15 Mart 2025", "2025-03-01", "2025-03-15")]),
+    ("1 ile 15 Mart 2025", [("1 ile 15 Mart 2025", "2025-03-01", "2025-03-15")]),
+    ("20-30 Aralık", [("20-30 Aralık", "2026-12-20", "2026-12-26")]),  # runs until today
+    ("01.03.2025 - 15.03.2025 arası", [("01.03.2025 - 15.03.2025", "2025-03-01",
+                                        "2025-03-15")]),
+    ("31.02.2025 tarihinde", []),                                      # impossible: left to LLM
     # No time expression.
     ("İstanbul'daki müşteri sayısı", []),
     ("1000 TL üstü işlemler", []),
@@ -105,16 +117,3 @@ def test_prompt_ranges_use_half_open_bounds() -> None:
         "  - \"son 3 ay\": start '2026-09-27', end_exclusive '2026-12-27'"
     )
     assert format_time_ranges([]) == "  (none)"
-
-
-def test_sql_must_use_both_bounds() -> None:
-    period = ResolvedPeriod("son 3 ay", date(2026, 9, 27), TODAY)
-    check_periods_are_used(
-        "SELECT 1 FROM loans WHERE disbursement_date >= '2026-09-27' "
-        "AND disbursement_date < '2026-12-27'",
-        [period],
-    )
-    with pytest.raises(LLMOutputError):
-        check_periods_are_used(
-            "SELECT 1 FROM loans WHERE disbursement_date >= '2026-07-01'", [period]
-        )

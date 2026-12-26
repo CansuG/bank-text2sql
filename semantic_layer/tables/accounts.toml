@@ -4,6 +4,7 @@ synonyms = ["hesap", "mevduat hesabı", "vadesiz hesap", "vadeli hesap"]
 rules = [
     "Vadesiz or vadeli accounts: join products and filter product_code (see products).",
     "Currently open accounts: status = 'ACTIVE'. Accounts opened in a period: filter open_date.",
+    "Count accounts of every status unless the question names one (aktif, açık, kapalı, kapanmış): 'hesap sayısı' alone includes closed accounts. Do not add status = 'ACTIVE' on your own.",
     "Use account_daily_balances for balances; accounts has no balance column.",
 ]
 

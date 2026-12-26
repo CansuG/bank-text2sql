@@ -3,6 +3,7 @@ description = "Loan contracts (krediler), one row per disbursed loan. Loans are 
 synonyms = ["kredi", "kullandırılan kredi", "kredi kullandırımı", "kredi portföyü"]
 rules = [
     "Kredi hacmi or kullandırım tutarı is SUM(principal_amount); filter disbursement_date for a period.",
+    "Count loans of every status unless the question names one (aktif, takipteki, kapanmış, iptal): 'kredisi olan müşteri' means any loan. Do not add a status filter on your own.",
     "Loan type comes from products.product_code (LN-PERSONAL, LN-AUTO, LN-MORTGAGE, LN-SME, LN-COMMERCIAL).",
     "Takipteki kredi oranı (NPL ratio) is the share of DEFAULTED loans. Compute it by count unless the question mentions amount, and state the choice in assumptions.",
     "There is no repayment or remaining-balance data. For 'kalan borç' use principal_amount and state that in assumptions.",

@@ -13,9 +13,9 @@ from app.db.connection import PII_COLUMNS, execute_readonly_query
 from app.llm.schema_context import SCHEMA_SQL_PATH
 from app.llm.semantic_layer import SEMANTIC_LAYER_DIR, load_semantic_layer
 from app.pipeline.steps.guardrail import check_question
+from app.pipeline.steps.period_check import check_periods_are_used
 from app.pipeline.steps.sql_validator import validate_sql
 from app.pipeline.steps.time_parser import resolve_time_expressions
-from app.pipeline.text_to_sql import check_periods_are_used
 from evals.cases import EvalCase, load_cases
 from evals.compare import tables_in
 from evals.config import EVAL_TODAY
