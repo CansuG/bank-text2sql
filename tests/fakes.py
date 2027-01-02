@@ -1,6 +1,14 @@
 """Test doubles. Nothing here is imported by application code."""
 
-from app.llm.base import PromptContext, SQLDraft
+from collections.abc import Callable
+
+from app.llm.base import PromptContext, SQLDraft, SQLGenerator
+from app.schemas.query import LLMChoice
+
+
+def fixed_source(generator: SQLGenerator) -> Callable[[LLMChoice | None], SQLGenerator]:
+    """A stand-in for get_sql_generator's result: `generator` for every request."""
+    return lambda choice: generator
 
 
 class FakeSQLGenerator:

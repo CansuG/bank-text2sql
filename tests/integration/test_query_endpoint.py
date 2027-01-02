@@ -14,7 +14,7 @@ from app.db.connection import PII_COLUMNS
 from app.llm.base import PromptContext, RefusalReason, SQLDraft
 from app.main import app
 from scripts.generate_data import GeneratorConfig, build_database
-from tests.fakes import FakeSQLGenerator
+from tests.fakes import FakeSQLGenerator, fixed_source
 
 URL = "/api/v1/query"
 
@@ -43,7 +43,7 @@ def use_llm(db_path: Path) -> Callable[..., FakeSQLGenerator]:
         test_settings = Settings(
             _env_file=None, bank_db_path=db_path, sql_timeout_seconds=sql_timeout_seconds
         )
-        app.dependency_overrides[get_sql_generator] = lambda: fake
+        app.dependency_overrides[get_sql_generator] = lambda: fixed_source(fake)
         app.dependency_overrides[get_settings] = lambda: test_settings
         return fake
 
@@ -80,7 +80,7 @@ def test_question_is_answered_with_validated_sql(
 
 def answer_with(db_path: Path, draft: SQLDraft) -> FakeSQLGenerator:
     fake = FakeSQLGenerator(draft=draft)
-    app.dependency_overrides[get_sql_generator] = lambda: fake
+    app.dependency_overrides[get_sql_generator] = lambda: fixed_source(fake)
     app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, bank_db_path=db_path)
     return fake
 
@@ -172,7 +172,8 @@ def test_refused_question_returns_reason_without_running_sql(
     client: TestClient, db_path: Path, reason: RefusalReason, error_code: str, message: str
 ) -> None:
     draft = SQLDraft(decision="refuse", refusal_reason=reason, explanation="internal reason")
-    app.dependency_overrides[get_sql_generator] = lambda: FakeSQLGenerator(draft=draft)
+    fake = FakeSQLGenerator(draft=draft)
+    app.dependency_overrides[get_sql_generator] = lambda: fixed_source(fake)
     app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, bank_db_path=db_path)
 
     response = client.post(URL, json={"question": "x"})
@@ -264,7 +265,7 @@ def test_missing_database_returns_unavailable_without_leaking_path(
 ) -> None:
     missing = tmp_path / "missing.db"
     test_settings = Settings(_env_file=None, bank_db_path=missing)
-    app.dependency_overrides[get_sql_generator] = lambda: FakeSQLGenerator("SELECT 1")
+    app.dependency_overrides[get_sql_generator] = lambda: fixed_source(FakeSQLGenerator("SELECT 1"))
     app.dependency_overrides[get_settings] = lambda: test_settings
 
     response = client.post(URL, json={"question": "Kaç müşteri var?"})
@@ -296,7 +297,7 @@ class UnreachableLLM:
 def test_unreachable_llm_returns_bad_gateway_without_leaking_details(
     client: TestClient, db_path: Path
 ) -> None:
-    app.dependency_overrides[get_sql_generator] = UnreachableLLM
+    app.dependency_overrides[get_sql_generator] = lambda: fixed_source(UnreachableLLM())
     app.dependency_overrides[get_settings] = lambda: Settings(_env_file=None, bank_db_path=db_path)
 
     response = client.post(URL, json={"question": "Kaç müşteri var?"})

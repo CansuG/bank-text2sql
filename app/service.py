@@ -8,6 +8,7 @@ and no answer without that row.
 import json
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -24,6 +25,15 @@ logger = structlog.get_logger()
 Channel = Literal["rest", "mcp"]
 
 
+@dataclass(frozen=True)
+class LLMIdentity:
+    """Which model answers, for the audit row. `source`: the server's settings, or a request."""
+
+    provider: str
+    model: str
+    source: Literal["server", "request"]
+
+
 def answer_question(
     question: str,
     get_generator: Callable[[], SQLGenerator],
@@ -31,13 +41,16 @@ def answer_question(
     *,
     request_id: str,
     channel: Channel,
+    llm: LLMIdentity | None = None,
 ) -> TextToSQLResult:
     """Run the text-to-SQL pipeline for one question, then log it and write its audit row.
 
     `get_generator` is called inside the audited block, so a provider that is not configured
     (LLMNotConfiguredError) is recorded like any other failure. If the audit write fails,
-    AuditUnavailableError replaces the answer or the original error.
+    AuditUnavailableError replaces the answer or the original error. `llm` defaults to the
+    server's LLM settings.
     """
+    llm = llm or LLMIdentity(settings.llm_provider, settings.llm_model, "server")
     trace = QueryTrace()
     started_at = datetime.now(UTC)
     started = time.perf_counter()
@@ -74,8 +87,9 @@ def answer_question(
             selected_tables=(json.dumps(trace.selected_tables)
                              if trace.selected_tables is not None else None),
             prompt_chars=trace.prompt_chars,
-            llm_provider=settings.llm_provider if trace.llm_ms is not None else None,
-            llm_model=settings.llm_model if trace.llm_ms is not None else None,
+            llm_provider=llm.provider if trace.llm_ms is not None else None,
+            llm_model=llm.model if trace.llm_ms is not None else None,
+            llm_source=llm.source,
             draft_sql=trace.draft_sql,
             executed_sql=trace.executed_sql,
             row_count=row_count,

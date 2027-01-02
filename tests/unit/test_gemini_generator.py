@@ -10,9 +10,9 @@ import pytest
 from google import genai
 from google.genai import errors
 
-from app.core.exceptions import LLMOutputError, LLMUnavailableError
+from app.core.exceptions import LLMAuthError, LLMOutputError, LLMUnavailableError
 from app.llm.base import PromptContext, SQLDraft
-from app.llm.gemini import GeminiSQLGenerator, build_gemini_generator
+from app.llm.gemini import GeminiSQLGenerator, build_gemini_generator, make_gemini_generator
 
 MODEL = "gemini-test-model"
 SCHEMA = "CREATE TABLE customers (customer_id INTEGER PRIMARY KEY, city TEXT);"
@@ -79,7 +79,7 @@ def test_empty_answer_is_an_output_error(monkeypatch: pytest.MonkeyPatch) -> Non
 
 @pytest.mark.parametrize("error", [
     errors.ClientError(429, {"error": {"message": "quota", "status": "RESOURCE_EXHAUSTED"}}),
-    errors.ClientError(403, {"error": {"message": "bad key", "status": "PERMISSION_DENIED"}}),
+    errors.ClientError(400, {"error": {"message": "bad request", "status": "INVALID_ARGUMENT"}}),
     errors.ServerError(503, {"error": {"message": "overloaded", "status": "UNAVAILABLE"}}),
     httpx2.ConnectError("connection refused"),
     httpx2.ReadTimeout("timed out"),
@@ -94,6 +94,34 @@ def test_provider_failures_become_unavailable(
     with pytest.raises(LLMUnavailableError) as excinfo:
         generator.generate("x", CONTEXT)
     assert excinfo.value.__cause__ is error
+
+
+@pytest.mark.parametrize("error", [
+    errors.ClientError(403, {"error": {"message": "denied", "status": "PERMISSION_DENIED"}}),
+    errors.ClientError(401, {"error": {"message": "no auth", "status": "UNAUTHENTICATED"}}),
+    errors.ClientError(400, {"error": {
+        "message": "API key not valid. Please pass a valid API key.",
+        "status": "INVALID_ARGUMENT",
+        "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                     "reason": "API_KEY_INVALID"}],
+    }}),
+])
+def test_rejected_key_becomes_auth_failed(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def fail() -> Any:
+        raise error
+
+    generator, _ = make_generator(monkeypatch, fail)
+    with pytest.raises(LLMAuthError) as excinfo:
+        generator.generate("x", CONTEXT)
+    assert excinfo.value.__cause__ is error
+
+
+def test_uncached_builder_makes_a_new_client_each_time() -> None:
+    assert make_gemini_generator("key-a", MODEL, 30.0) is not make_gemini_generator(
+        "key-a", MODEL, 30.0
+    )
 
 
 def test_builder_reuses_one_client_per_configuration() -> None:

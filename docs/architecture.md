@@ -38,10 +38,11 @@ Log lines carry a request id but not the question.
 |---|---|---|
 | API layer | `app/main.py`, `app/api/v1/query.py` | FastAPI app, `POST /api/v1/query` (`query`: calls `answer_question` with `channel="rest"` and turns the result into a `QueryResponse`), `GET /health`, and the `AppError` handler (`handle_app_error`). Dependencies `get_sql_generator` and `get_settings` can be overridden in tests. |
 | MCP server | `app/mcp/server.py`, `app/mcp/__main__.py` | `create_server`: an `MCPServer` with three read-only tools. `ask_bank_data` calls `answer_question` with `channel="mcp"` and caps the rows at `MCP_MAX_ROWS`; `list_tables` and `business_terms` describe the semantic layer. `python -m app.mcp` runs it over stdio with logs on stderr. See section 6, MCP interface. |
+| Web page | `app/web/static/` (`index.html`, `app.js`, `style.css`), mounted at `/` in `app/main.py` | Single-message page for `POST /api/v1/query`, no framework. Chooses the server's LLM settings, Gemini with the user's key, or Ollama; shows the explanation, assumptions, result table, SQL and request id. Writes values with `textContent` only and keeps the key in the input field only. `request_context` adds `Content-Security-Policy` (own files only, no inline script, no framing; not on `/docs`), `X-Content-Type-Options` and `Referrer-Policy`. |
 | Request context | `request_context` middleware in `app/main.py` | Gives each request a UUID (`request.state.request_id`, bound to structlog context vars, returned as `X-Request-ID`). Turns any exception that is not an `AppError` into `500 INTERNAL_ERROR` in the JSON error format; the traceback goes to the log only. |
 | Logging | `app/core/logging.py` | `configure_logging`: structlog with context vars (request id), log level, UTC ISO timestamps, and `console` or `json` output (`LOG_LEVEL`, `LOG_FORMAT`), written to stdout unless another `stream` is given (the stdio MCP server passes stderr, since stdout carries its protocol). Called once at startup, in `app/main.py` or `app/mcp/__main__.py`. |
 | Answer service | `app/service.py` | `answer_question`: the entry point shared by every channel. Builds the generator, runs the pipeline with a `QueryTrace`, then logs `query_completed` and writes the audit record (with its `channel`, `rest` or `mcp`) for answers and errors alike. Building the generator happens inside the audited block, so an unconfigured provider is recorded too. |
-| Audit trail | `app/audit/store.py` | `AuditRecord` and `write_audit_record`: one append-only row per question, with the channel it came through, in the SQLite file at `AUDIT_DB_PATH` (table `query_audit`, WAL mode, busy timeout). `mask_identifiers` replaces 10–11 digit numbers in the question with `[MASKED]`. Columns added later (`selected_tables`, `prompt_chars`, `channel`) are added to an older audit file on its next write (`ALTER TABLE ... ADD COLUMN`). A failed write raises `AuditUnavailableError` (`503 AUDIT_UNAVAILABLE`). |
+| Audit trail | `app/audit/store.py` | `AuditRecord` and `write_audit_record`: one append-only row per question, with the channel it came through, in the SQLite file at `AUDIT_DB_PATH` (table `query_audit`, WAL mode, busy timeout). `mask_identifiers` replaces 10–11 digit numbers in the question with `[MASKED]`. `llm_source` says whose LLM settings answered (`server`, or `request` for a choice sent with the question); the key itself is never stored. Columns added later (`selected_tables`, `prompt_chars`, `channel`, `llm_source`) are added to an older audit file on its next write (`ALTER TABLE ... ADD COLUMN`). A failed write raises `AuditUnavailableError` (`503 AUDIT_UNAVAILABLE`). |
 | Request/response models | `app/schemas/query.py` | `QueryRequest`, `QueryResponse`, `ErrorResponse`. |
 | Config | `app/core/config.py` | `Settings` (pydantic-settings, reads environment and `.env`; template in `.env.example`); `get_settings` is cached. The API key is a `SecretStr` and has no default value. |
 | Error hierarchy | `app/core/exceptions.py` | `AppError` and subclasses. Each class carries an HTTP status, an `error_code` and a Turkish `user_message`. The `detail` text is for logs only. |
@@ -52,7 +53,7 @@ Log lines carry a request id but not the question.
 | SQL validator | `app/pipeline/steps/sql_validator.py` | `validate_sql`: checks the sqlglot AST and returns SQL regenerated from that AST. |
 | Read-only connection | `app/db/connection.py` | `open_readonly`, `execute_readonly_query`, `QueryResult`, the authorizer (`_authorizer`), error mapping (`_classify`) and `PII_COLUMNS`. |
 | LLM interface | `app/llm/base.py` | `SQLGenerator` (Protocol), `SQLDraft` (Pydantic model: `decision` is `answer` with `sql` and `assumptions`, or `refuse` with a `refusal_reason`), `PromptContext` (schema, semantic-layer notes, today, data period, resolved time ranges), `parse_sql_draft`, `render_text_to_sql_prompt`. |
-| Provider selection | `app/llm/factory.py` | `build_sql_generator`: turns `Settings` into an `LLMConfig` (provider, model, API key, base URL, timeout), picks the builder registered for `LLM_PROVIDER` and checks that `LLM_MODEL` is set, and `LLM_API_KEY` for hosted providers (`_NEEDS_API_KEY`). |
+| Provider selection | `app/llm/factory.py` | `build_sql_generator`: turns `Settings` into an `LLMConfig` (provider, model, API key, base URL, timeout), picks the builder registered for `LLM_PROVIDER` and checks that `LLM_MODEL` is set, and `LLM_API_KEY` for hosted providers (`_NEEDS_API_KEY`). `build_from_config(config, cache=False)` builds a fresh client for a key sent with a request, so it is not kept in the client cache. |
 | Gemini provider | `app/llm/gemini.py` | `GeminiSQLGenerator` (Google Gen AI SDK, `models.generate_content`). Asks for JSON matching `SQLDraft`'s JSON schema, parses the answer with `parse_sql_draft`, and maps SDK and network errors to `LLMUnavailableError`. `build_gemini_generator` caches one client per configuration. |
 | Ollama provider | `app/llm/ollama.py` | `OllamaSQLGenerator`: a local model through Ollama's REST API (`POST /api/chat` with `httpx2`, no SDK, no API key) at `LLM_BASE_URL`. Sends `SQLDraft`'s JSON schema as `format`, a context window of `NUM_CTX` tokens and `think` (`OLLAMA_THINK`, off by default), parses the answer with `parse_sql_draft`. A model that is not pulled (404) is `LLMNotConfiguredError`; Ollama not running, a timeout or a server error is `LLMUnavailableError`; an answer cut off at the token limit is `LLMOutputError`. |
 | Prompt template | `app/llm/prompts/text_to_sql.md` | Provider-agnostic prompt with `$schema`, `$semantic`, `$today`, `$data_start`, `$data_end`, `$time_ranges` and `$question` placeholders. Holds the refusal rules, the rule for resolved time ranges (use both bounds as literals, `col >= 'start' AND col < 'end_exclusive'`, no `date('now')`), the fallback rule for open time expressions the parser does not recognise (most recent matching period, gaps in the data named in the assumptions) and the output rules (Turkish explanation, column aliases). |
@@ -74,7 +75,8 @@ Error classes (`app/core/exceptions.py`):
 | `QueryTimeoutError` | 504 | `QUERY_TIMEOUT` | The query runs past `SQL_TIMEOUT_SECONDS`. |
 | `DatabaseUnavailableError` | 503 | `DATABASE_UNAVAILABLE` | The database file is missing, is not a file, or cannot be opened. |
 | `LLMOutputError` | 502 | `LLM_INVALID_OUTPUT` | The provider returned no text, or `parse_sql_draft` rejects its output. |
-| `LLMUnavailableError` | 502 | `LLM_UNAVAILABLE` | The provider call failed: an API error (for example quota, invalid key, overload) or a network error or timeout (`LLM_TIMEOUT_SECONDS`). |
+| `LLMUnavailableError` | 502 | `LLM_UNAVAILABLE` | The provider call failed: an API error (for example quota or overload) or a network error or timeout (`LLM_TIMEOUT_SECONDS`). |
+| `LLMAuthError` | 400 | `LLM_AUTH_FAILED` | The provider rejected the API key (Gemini: 401, 403, or 400 with reason `API_KEY_INVALID`), for example a wrong key typed on the web page. |
 | `LLMNotConfiguredError` | 503 | `LLM_NOT_CONFIGURED` | `LLM_PROVIDER` is unknown, `LLM_MODEL` is empty, `LLM_API_KEY` is empty for a hosted provider, or Ollama does not have the model. |
 | `RestrictedDataRequestError` | 400 | `RESTRICTED_DATA` | The LLM refuses a request for personal data. |
 | `WriteRequestError` | 400 | `WRITE_NOT_ALLOWED` | The LLM refuses a request to add, change or delete data. |
@@ -88,12 +90,19 @@ safety layers in section 4 still block unsafe SQL.
 
 1. **Request validation** (`app/schemas/query.py`). FastAPI parses the body into
    `QueryRequest`. The question is whitespace-stripped and must be 1–500 characters;
-   unknown fields are rejected. A failure returns FastAPI's default `422` response.
+   unknown fields are rejected. The optional `llm` object (`LLMChoice`: provider `gemini`
+   or `ollama`, a model id, and an API key for Gemini only) picks the model for this
+   request; it has no address field. A failure returns `422` with each error's location,
+   message and type, never the rejected value (`handle_validation_error`), since that value
+   may be an API key.
    Before that, the `request_context` middleware gives the request an id, which every log
    line and the audit row carry and which the response returns as `X-Request-ID`.
 2. **Dependencies** (`app/api/v1/query.py`, `app/core/config.py`). `get_sql_generator`
-   provides the `SQLGenerator` through `build_sql_generator` (`app/llm/factory.py`), or
-   raises `LLMNotConfiguredError`. `get_settings` provides `Settings`.
+   provides a generator source: called inside the audited block, it builds the server's
+   generator (`build_sql_generator`) when `llm` is absent, or one from the request's
+   choice with `build_from_config(..., cache=False)`, taking the address, timeout and
+   thinking flag from the settings. Either can raise `LLMNotConfiguredError`, which is now
+   audited. `get_settings` provides `Settings`.
 3. **Guardrail** (`app/pipeline/steps/guardrail.py`). `check_question` refuses obvious
    write, personal-data and off-topic questions with the same errors as an LLM refusal.
    Nothing is read from the database and the LLM is not called.
@@ -368,9 +377,9 @@ each reject writes on their own; neither depends on the other.
    masked), the raw and executed SQL and the outcome are recorded in `AUDIT_DB_PATH`.
    structlog adds request ids, levels and timestamps (`LOG_FORMAT=console|json`).
    Exceptions that are not `AppError` are mapped to the JSON error format. Not covered:
-   requests that fail before the endpoint body runs (`422` validation errors and
-   `503 LLM_NOT_CONFIGURED` from the dependency) leave no audit row; audit retention and
-   rotation are left to Phase 4.
+   requests rejected by validation (`422`) leave no audit row; audit retention and
+   rotation are left to Phase 4. (`503 LLM_NOT_CONFIGURED` is audited since the web page
+   step, because the generator is built inside the audited block.)
 
 **Planned (Phase 3): Evaluation, then schema RAG**
 

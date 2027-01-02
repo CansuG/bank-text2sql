@@ -31,8 +31,10 @@ Details: [Status and roadmap](docs/architecture.md#6-status-and-roadmap).
   SELECT, column reads and function calls, and a recursive CTE needs the `SQLITE_RECURSIVE`
   action. This is deliberate: unbounded recursion is a cheap way to burn CPU. Plain
   (non-recursive) CTEs work.
-- Requests rejected before the endpoint runs (`422` validation errors, `503
-  LLM_NOT_CONFIGURED`) leave no audit row. The audit database is never rotated or pruned.
+- Requests rejected by validation (`422`) leave no audit row. The audit database is never
+  rotated or pruned.
+- The web page and the API have no login or rate limit yet (Phase 4): run them on
+  127.0.0.1 only. Anywhere else they need HTTPS, since the page sends API keys.
 
 ## Getting started
 
@@ -96,6 +98,26 @@ never contain the question; `LOG_FORMAT=json` switches them to one JSON object p
 curl -s http://127.0.0.1:8000/api/v1/query -H 'Content-Type: application/json' \
   -d '{"question": "Müşteri tipine göre kaç müşteri var?"}'
 ```
+
+### Web page
+
+`uv run uvicorn app.main:app` also serves a single-message page at
+<http://127.0.0.1:8000/>: type a question, see the explanation, the assumptions, the result
+table and the SQL. Each question stands alone; earlier ones are not remembered.
+
+The page can use the server's LLM settings, or a provider and model chosen on the page:
+
+- **Gemini with your own key.** The key goes with that one request
+  (`"llm": {"provider": "gemini", "model": "...", "api_key": "..."}` in
+  `POST /api/v1/query`). It is not stored in the browser, not cached in the server's client
+  pool, not logged and not written to the audit database, which records only
+  `llm_source = 'request'`. A `422` response never echoes a submitted value, and a key that
+  Google rejects returns `400 LLM_AUTH_FAILED`.
+- **Ollama.** A model on this server; no key. The address is always `LLM_BASE_URL`: a
+  request cannot name one.
+
+The page loads only its own files (`app/web/static/`), writes every value as text, and is
+served with a strict Content-Security-Policy.
 
 ### MCP server
 

@@ -13,7 +13,8 @@ def record(**changes: object) -> AuditRecord:
         "question": "Kaç müşteri var?", "outcome": "answered", "error_code": None,
         "guardrail_rule": None, "periods": None, "selected_tables": None,
         "prompt_chars": None, "llm_provider": "gemini",
-        "llm_model": "m", "draft_sql": "SELECT 1", "executed_sql": "SELECT 1",
+        "llm_model": "m", "llm_source": "server",
+        "draft_sql": "SELECT 1", "executed_sql": "SELECT 1",
         "row_count": 1, "truncated": False, "llm_ms": 10.0, "sql_ms": 1.0, "total_ms": 12.0,
     }
     values.update(changes)
@@ -75,14 +76,19 @@ def test_old_audit_file_gets_the_new_columns(tmp_path: Path) -> None:
         conn.execute("INSERT INTO query_audit (request_id, ts, question, outcome, total_ms) "
                      "VALUES ('old', 't', 'q', 'answered', 1.0)")
     write_audit_record(path, record(selected_tables='["loans"]', prompt_chars=1234,
-                                    channel="mcp"))
+                                    channel="mcp", llm_source="request"))
 
     old, new = rows(path)
-    assert (old["selected_tables"], old["channel"]) == (None, None)
+    assert (old["selected_tables"], old["channel"], old["llm_source"]) == (None, None, None)
     assert (new["selected_tables"], new["prompt_chars"]) == ('["loans"]', 1234)
-    assert new["channel"] == "mcp"
+    assert (new["channel"], new["llm_source"]) == ("mcp", "request")
 
 
 def test_unknown_channel_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(AuditUnavailableError):
         write_audit_record(tmp_path / "audit.db", record(channel="email"))
+
+
+def test_unknown_llm_source_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(AuditUnavailableError):
+        write_audit_record(tmp_path / "audit.db", record(llm_source="browser"))

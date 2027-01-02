@@ -14,7 +14,7 @@ from app.core.config import Settings, get_settings
 from app.llm.base import PromptContext, SQLDraft, SQLGenerator
 from app.main import app
 from scripts.generate_data import GeneratorConfig, build_database
-from tests.fakes import FakeSQLGenerator
+from tests.fakes import FakeSQLGenerator, fixed_source
 
 URL = "/api/v1/query"
 
@@ -37,7 +37,7 @@ def client() -> Iterator[TestClient]:
 def wire(db_path: Path, generator: SQLGenerator, **overrides: object) -> None:
     settings = Settings(_env_file=None, bank_db_path=db_path, llm_model="test-model",
                         **overrides)  # type: ignore[arg-type]
-    app.dependency_overrides[get_sql_generator] = lambda: generator
+    app.dependency_overrides[get_sql_generator] = lambda: fixed_source(generator)
     app.dependency_overrides[get_settings] = lambda: settings
 
 

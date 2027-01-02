@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Banka Veri Asistanı</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Banka Veri Asistanı</h1>
+      <p class="lead">Sorunu Türkçe yaz; asistan salt okunur bir SQL sorgusu üretir, kontrol eder ve çalıştırır. Her soru tek başına yanıtlanır, önceki sorular hatırlanmaz.</p>
+    </header>
+
+    <form id="ask" novalidate>
+      <fieldset class="model">
+        <legend>Dil modeli</legend>
+        <div class="row">
+          <label>Sağlayıcı
+            <select id="provider">
+              <option value="server">Sunucu ayarı</option>
+              <option value="gemini">Gemini (kendi anahtarım)</option>
+              <option value="ollama">Ollama (yerel model)</option>
+            </select>
+          </label>
+          <label id="model-field" hidden>Model
+            <input id="model" list="model-options" autocomplete="off" spellcheck="false" maxlength="100">
+            <datalist id="model-options"></datalist>
+          </label>
+          <label id="key-field" hidden>API anahtarı
+            <input id="api-key" type="password" autocomplete="off" spellcheck="false" maxlength="200">
+          </label>
+        </div>
+        <p id="model-note" class="note"></p>
+      </fieldset>
+
+      <label for="question" class="question-label">Soru</label>
+      <textarea id="question" rows="3" maxlength="500" required
+        placeholder="Örneğin: Son 3 ayda segmentlere göre toplam mevduat bakiyesi nedir?"></textarea>
+      <div class="under">
+        <div class="examples" aria-label="Örnek sorular">
+          <button type="button" class="example">Müşteri tipine göre kaç müşteri var?</button>
+          <button type="button" class="example">Eylül sonu itibarıyla vadeli mevduat toplamı nedir?</button>
+          <button type="button" class="example">Geçen ay en çok kredi kullandırılan 5 şehir hangisi?</button>
+        </div>
+        <span id="counter" class="note">0 / 500</span>
+      </div>
+      <div class="actions">
+        <button id="submit" type="submit">Sor</button>
+        <span id="status" class="note" role="status" aria-live="polite"></span>
+      </div>
+    </form>
+
+    <section id="error" class="error" role="alert" hidden></section>
+
+    <section id="result" hidden>
+      <p id="explanation"></p>
+      <div id="assumptions-box" hidden>
+        <h2>Varsayımlar</h2>
+        <ul id="assumptions"></ul>
+      </div>
+      <p id="truncated" class="warning" hidden></p>
+      <div class="table-wrap"><table id="table"></table></div>
+      <p id="meta" class="note"></p>
+      <details>
+        <summary>Çalıştırılan SQL</summary>
+        <pre id="sql"></pre>
+        <button id="copy" type="button" class="secondary">Kopyala</button>
+      </details>
+    </section>
+  </main>
+</body>
+</html>

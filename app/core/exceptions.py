@@ -80,6 +80,14 @@ class LLMUnavailableError(AppError):
     user_message = "Dil modeli servisine şu anda ulaşılamıyor. Lütfen daha sonra tekrar deneyin."
 
 
+class LLMAuthError(AppError):
+    """The LLM provider rejected the API key (invalid, expired or without access)."""
+
+    status_code = 400
+    error_code = "LLM_AUTH_FAILED"
+    user_message = "Dil modeli API anahtarı geçersiz ya da bu model için yetkisi yok."
+
+
 class QuestionRejectedError(AppError):
     """The LLM declined to answer the question. Subclasses say why."""
 

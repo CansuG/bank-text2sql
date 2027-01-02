@@ -1,9 +1,9 @@
 """Append-only audit trail of text-to-SQL requests, in its own SQLite file.
 
 One row per question, from POST /api/v1/query or the MCP tool (`channel`): answered,
-refused or failed. Result rows are
-never stored, only their count. Long digit runs in the question (national ID and tax
-numbers) are masked before anything is written.
+refused or failed. Result rows are never stored, only their count; nor is an API key sent
+with a request, only that one was used (`llm_source`). Long digit runs in the question
+(national ID and tax numbers) are masked before anything is written.
 
 The bank database stays read-only; the audit trail lives at AUDIT_DB_PATH. A failed write
 raises AuditUnavailableError: without an audit record the service gives no answer.
@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS query_audit (
     prompt_chars   INTEGER,
     llm_provider   TEXT,
     llm_model      TEXT,
+    llm_source     TEXT CHECK (llm_source IN ('server', 'request')),  -- whose LLM settings
     draft_sql      TEXT,                   -- raw LLM SQL, also when it was rejected
     executed_sql   TEXT,                   -- validated SQL sent to the database
     row_count      INTEGER,
@@ -50,6 +51,7 @@ _ADDED_COLUMNS = (
     ("selected_tables", "TEXT"),
     ("prompt_chars", "INTEGER"),
     ("channel", "TEXT CHECK (channel IN ('rest', 'mcp'))"),
+    ("llm_source", "TEXT CHECK (llm_source IN ('server', 'request'))"),
 )
 
 # 10 digits: tax number (VKN); 11 digits: national ID (TCKN). Amounts and years are shorter.
@@ -71,6 +73,7 @@ class AuditRecord:
     prompt_chars: int | None
     llm_provider: str | None
     llm_model: str | None
+    llm_source: str | None  # "server" (LLM_* settings) or "request" (the caller's own key)
     draft_sql: str | None
     executed_sql: str | None
     row_count: int | None

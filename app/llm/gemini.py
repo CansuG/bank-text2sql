@@ -11,7 +11,7 @@ import httpx2
 from google import genai
 from google.genai import errors, types
 
-from app.core.exceptions import LLMOutputError, LLMUnavailableError
+from app.core.exceptions import LLMAuthError, LLMOutputError, LLMUnavailableError
 from app.llm.base import PromptContext, SQLDraft, parse_sql_draft, render_text_to_sql_prompt
 
 
@@ -33,7 +33,13 @@ class GeminiSQLGenerator:
             response = self._client.models.generate_content(
                 model=self._model, contents=prompt, config=self._config
             )
-        except (errors.APIError, httpx2.HTTPError) as exc:
+        except errors.APIError as exc:
+            if _is_key_rejected(exc):
+                raise LLMAuthError(f"Gemini rejected the API key: {exc.code} {exc.status}") from exc
+            raise LLMUnavailableError(
+                f"Gemini request failed: {type(exc).__name__}: {exc}"
+            ) from exc
+        except httpx2.HTTPError as exc:
             raise LLMUnavailableError(
                 f"Gemini request failed: {type(exc).__name__}: {exc}"
             ) from exc
@@ -49,11 +55,21 @@ class GeminiSQLGenerator:
         return parse_sql_draft(text)
 
 
-@lru_cache(maxsize=4)
-def build_gemini_generator(api_key: str, model: str, timeout_seconds: float) -> GeminiSQLGenerator:
-    """One client per configuration, reused across requests so connections are pooled."""
+def _is_key_rejected(exc: errors.APIError) -> bool:
+    """401/403, or 400 with reason API_KEY_INVALID (what Google returns for a wrong key)."""
+    return exc.code in (401, 403) or (exc.code == 400 and "API_KEY_INVALID" in str(exc.details))
+
+
+def make_gemini_generator(api_key: str, model: str, timeout_seconds: float) -> GeminiSQLGenerator:
+    """A new client. Used as is for a key sent with a request, so that key is not kept."""
     client = genai.Client(
         api_key=api_key,
         http_options=types.HttpOptions(timeout=int(timeout_seconds * 1000)),  # milliseconds
     )
     return GeminiSQLGenerator(client, model)
+
+
+@lru_cache(maxsize=4)
+def build_gemini_generator(api_key: str, model: str, timeout_seconds: float) -> GeminiSQLGenerator:
+    """One client per server configuration, reused across requests so connections are pooled."""
+    return make_gemini_generator(api_key, model, timeout_seconds)

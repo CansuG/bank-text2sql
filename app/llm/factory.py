@@ -1,7 +1,8 @@
 """Pick the SQLGenerator implementation for the configured LLM provider.
 
-Adding a provider: write a module with a builder that takes an `LLMConfig`, register it in
-`_BUILDERS`, and add the provider to `_NEEDS_API_KEY` if it is a hosted API.
+Adding a provider: write a module with a builder that takes an `LLMConfig` and a `cache`
+flag, register it in `_BUILDERS`, and add the provider to `_NEEDS_API_KEY` if it is a hosted
+API. `cache=False` is used for an API key sent with a request: its client is not kept.
 """
 
 from collections.abc import Callable
@@ -10,7 +11,7 @@ from dataclasses import dataclass
 from app.core.config import Settings
 from app.core.exceptions import LLMNotConfiguredError
 from app.llm.base import SQLGenerator
-from app.llm.gemini import build_gemini_generator
+from app.llm.gemini import build_gemini_generator, make_gemini_generator
 from app.llm.ollama import build_ollama_generator
 
 
@@ -26,12 +27,14 @@ class LLMConfig:
     ollama_think: bool = False
 
 
-GeneratorBuilder = Callable[[LLMConfig], SQLGenerator]
+GeneratorBuilder = Callable[[LLMConfig, bool], SQLGenerator]
 
 _BUILDERS: dict[str, GeneratorBuilder] = {
-    "gemini": lambda c: build_gemini_generator(c.api_key, c.model, c.timeout_seconds),
-    # Local: no API key; the address comes from LLM_BASE_URL only.
-    "ollama": lambda c: build_ollama_generator(
+    "gemini": lambda c, cache: (build_gemini_generator if cache else make_gemini_generator)(
+        c.api_key, c.model, c.timeout_seconds
+    ),
+    # Local: no API key, so nothing secret to keep; the address comes from LLM_BASE_URL only.
+    "ollama": lambda c, cache: build_ollama_generator(
         c.base_url, c.model, c.timeout_seconds, think=c.ollama_think
     ),
 }
@@ -53,7 +56,7 @@ def build_sql_generator(settings: Settings) -> SQLGenerator:
     ))
 
 
-def build_from_config(config: LLMConfig) -> SQLGenerator:
+def build_from_config(config: LLMConfig, *, cache: bool = True) -> SQLGenerator:
     provider = config.provider.strip().lower()
     builder = _BUILDERS.get(provider)
     if builder is None:
@@ -69,4 +72,4 @@ def build_from_config(config: LLMConfig) -> SQLGenerator:
     return builder(LLMConfig(provider=provider, model=model, api_key=api_key,
                              base_url=config.base_url.strip(),
                              timeout_seconds=config.timeout_seconds,
-                             ollama_think=config.ollama_think))
+                             ollama_think=config.ollama_think), cache)
