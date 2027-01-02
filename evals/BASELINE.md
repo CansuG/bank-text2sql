@@ -3,6 +3,45 @@
 Latest full run of the evaluation set. Update this file in the same commit as any change
 that moves the scores (prompt, pipeline, cases, provider or model).
 
+## 2027-01-02: per-question prompt parts moved to the end (65 cases)
+
+- Code: working tree of this commit on top of 450d1ef (the reports name 450d1ef). The
+  prompt now starts with the static rules, then the schema and business notes; today's
+  date, the data period, the resolved time ranges and the question come last. With
+  `SCHEMA_RETRIEVAL=off` everything up to "Today is" is the same for every question, so
+  Ollama reuses its cached prefix. Ollama settings as in the 2026-12-26 local runs below.
+- Database: `eval.db` (seed 42), today 2026-12-26.
+- Reports: `20270102-124954_gemini-3.1-flash-lite_lexical`, `20270102-125858_gemma4:12b_off`;
+  intermediate (reorder without the reminder line): `20270102-104350_gemini-3.1-flash-lite_lexical`,
+  `20270102-105119_gemma4:12b_off`, `20270102-113023_gemma4:12b_lexical`.
+
+| Measure | Gemini, lexical (3 runs) | gemma4:12b, off |
+|---|---|---|
+| Overall | 195/195 (100%), unchanged | 64/65 (98.5%), was 62/65 |
+| Refusal cases | 30/30 | 10/10 |
+| Tables, exact match | 154/165 (93.3%), recall 1.0 | 52/55 (94.5%), recall 1.0 |
+| Latency p50 / p95 | 0.9 s / 14 s | 7.3 s / 12.8 s, was 15 s / 108 s |
+| Mean per case | ~1 s | 8.4 s, was 44.0 s |
+| Cases over 60 s | 0 | 0, was 22 |
+| Wall time, 65 cases | minutes | 8.8 min, was 46.9 min |
+
+The reorder alone (intermediate reports) already brought gemma4:12b off to a mean of
+18.5 s and 2 cases over 60 s, with the same 62/65. The further drop to 8.4 s comes from a
+single run and may partly reflect an idle machine; read it as "at least as fast".
+gemma4:12b lexical did not get faster (p50 37 s, 39.0 min, 64/65), as expected: the
+selected schema changes per question, so only the static rules are shared.
+
+The reorder alone cost Gemini two cases (193/195): `balance-006` and `time-008` wrote
+today's date or the year end as the upper bound instead of `end_exclusive`, each failing
+2 of 5 repeats; the period check rejected them (`LLM_INVALID_OUTPUT`), so no wrong answer
+got through. A short reminder of the rule on the "Resolved time expressions" line (use
+both literals as given; `end_exclusive` is the day after the last included day, not
+today) brought both to 5/5 and the full run back to 195/195. The line is static, so it
+does not affect the cache.
+
+Remaining failure: gemma4:12b `terms-007` added an unasked `status = 'ACTIVE'` filter,
+as in earlier runs.
+
 ## 2026-12-26: local models through Ollama (65 cases, one run each)
 
 - Code: commit e8124bd (Ollama provider; the runs were made from its working tree, so

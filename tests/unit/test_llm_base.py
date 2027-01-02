@@ -70,3 +70,28 @@ def test_prompt_contains_question_schema_semantic_notes_and_dates() -> None:
     assert "Today is 2026-12-05. The data covers 2023-01-02 to 2026-09-30." in prompt
     assert "\"son 3 ay\": start '2026-09-06', end_exclusive '2026-12-06'" in prompt
     assert "$" not in prompt
+
+
+def test_only_the_tail_of_the_prompt_changes_between_questions() -> None:
+    # Local models reuse the cached prefix a new prompt shares with the previous one, so
+    # everything that changes per question (today, periods, question) must come last.
+    # With SCHEMA_RETRIEVAL=off the schema and notes stay the same, so they are cached too.
+    def render(question: str, today: date, time_ranges: str) -> str:
+        return render_text_to_sql_prompt(question, PromptContext(
+            schema="CREATE TABLE t (x);", semantic="### t\nNotes about t.", today=today,
+            data_start=date(2023, 1, 2), data_end=date(2026, 9, 30), time_ranges=time_ranges,
+        ))
+
+    first = render("Geçen ay kaç işlem oldu?", date(2026, 12, 5),
+                   "  - \"geçen ay\": start '2026-11-01', end_exclusive '2026-12-01'")
+    second = render("Kaç müşteri var?", date(2026, 12, 5), "  (none)")
+
+    shared = first[: next(i for i, (a, b) in enumerate(zip(first, second, strict=False))
+                          if a != b)]
+    assert "### t\nNotes about t." in shared
+    assert shared.endswith("Today is 2026-12-05. The data covers 2023-01-02 to 2026-09-30."
+                           "\n\nResolved time expressions (filter each with col >= 'start' AND"
+                           " col < 'end_exclusive', both\nliterals exactly as given; end_exclusive"
+                           " is the day after the last included day, not today):\n  ")
+    # A new day changes only the tail too.
+    assert render("x", date(2026, 12, 6), "  (none)").startswith(shared[: shared.index("Today")])
