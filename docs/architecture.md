@@ -16,13 +16,15 @@ Out of scope, by design:
 - **One database.** Queries run against a single SQLite file (`BANK_DB_PATH`). There is
   no cross-database access, and `ATTACH` is blocked.
 
-Current state: one LLM provider, Gemini, is implemented. `LLM_PROVIDER`, `LLM_MODEL` and
-`LLM_API_KEY` in `.env` select and configure it; while any of them is missing or unknown,
-`POST /api/v1/query` returns `503 LLM_NOT_CONFIGURED`. The tests run the whole path with a
+Current state: two LLM providers are implemented, Gemini (hosted) and Ollama (a model on
+this machine). `LLM_PROVIDER`, `LLM_MODEL` and, for Gemini, `LLM_API_KEY` in `.env` select
+and configure them; while a required value is missing or unknown, `POST /api/v1/query`
+returns `503 LLM_NOT_CONFIGURED`. The tests run the whole path with a
 fake generator and a stubbed Gemini client, so they need no network and no API key.
 
 What leaves the process: for each question, the question text and the PII-free schema
-context are sent to the configured provider. No rows, no query results and no PII columns
+context are sent to the configured provider. With Ollama they go to a local process and do
+not leave the machine. No rows, no query results and no PII columns
 are sent.
 
 What is kept: every request to `POST /api/v1/query` leaves one row in a separate audit
@@ -49,8 +51,9 @@ Log lines carry a request id but not the question.
 | SQL validator | `app/pipeline/steps/sql_validator.py` | `validate_sql`: checks the sqlglot AST and returns SQL regenerated from that AST. |
 | Read-only connection | `app/db/connection.py` | `open_readonly`, `execute_readonly_query`, `QueryResult`, the authorizer (`_authorizer`), error mapping (`_classify`) and `PII_COLUMNS`. |
 | LLM interface | `app/llm/base.py` | `SQLGenerator` (Protocol), `SQLDraft` (Pydantic model: `decision` is `answer` with `sql` and `assumptions`, or `refuse` with a `refusal_reason`), `PromptContext` (schema, semantic-layer notes, today, data period, resolved time ranges), `parse_sql_draft`, `render_text_to_sql_prompt`. |
-| Provider selection | `app/llm/factory.py` | `build_sql_generator`: picks the implementation registered for `LLM_PROVIDER` and checks that `LLM_API_KEY` and `LLM_MODEL` are set. |
+| Provider selection | `app/llm/factory.py` | `build_sql_generator`: turns `Settings` into an `LLMConfig` (provider, model, API key, base URL, timeout), picks the builder registered for `LLM_PROVIDER` and checks that `LLM_MODEL` is set, and `LLM_API_KEY` for hosted providers (`_NEEDS_API_KEY`). |
 | Gemini provider | `app/llm/gemini.py` | `GeminiSQLGenerator` (Google Gen AI SDK, `models.generate_content`). Asks for JSON matching `SQLDraft`'s JSON schema, parses the answer with `parse_sql_draft`, and maps SDK and network errors to `LLMUnavailableError`. `build_gemini_generator` caches one client per configuration. |
+| Ollama provider | `app/llm/ollama.py` | `OllamaSQLGenerator`: a local model through Ollama's REST API (`POST /api/chat` with `httpx2`, no SDK, no API key) at `LLM_BASE_URL`. Sends `SQLDraft`'s JSON schema as `format`, a context window of `NUM_CTX` tokens and `think` (`OLLAMA_THINK`, off by default), parses the answer with `parse_sql_draft`. A model that is not pulled (404) is `LLMNotConfiguredError`; Ollama not running, a timeout or a server error is `LLMUnavailableError`; an answer cut off at the token limit is `LLMOutputError`. |
 | Prompt template | `app/llm/prompts/text_to_sql.md` | Provider-agnostic prompt with `$schema`, `$semantic`, `$today`, `$data_start`, `$data_end`, `$time_ranges` and `$question` placeholders. Holds the refusal rules, the rule for resolved time ranges (use both bounds as literals, `col >= 'start' AND col < 'end_exclusive'`, no `date('now')`), the fallback rule for open time expressions the parser does not recognise (most recent matching period, gaps in the data named in the assumptions) and the output rules (Turkish explanation, column aliases). |
 | Schema context | `app/llm/schema_context.py` | `build_schema_context` / `load_schema_context`: the schema text the LLM sees, derived from `app/db/schema.sql` with PII columns removed. `only` limits it to the given tables. |
 | Table selector | `app/llm/table_selector.py` | `select_tables` (used when `SCHEMA_RETRIEVAL=lexical`, the default; `off` sends every table): matches the question against each table's Turkish terms (synonyms, coded-value meanings, Turkish words in parentheses in descriptions; not rules or examples) by word prefix, so suffixes and softened consonants still match ("hesabı" → "hesap"). A synonym scores 3, another multi-word term 2, a single word 2 if only one table uses it, else 1; tables at 2 or more are chosen. `products` comes with `accounts` or `loans` (it holds their product codes), `join_up` adds the fewest tables that connect the chosen ones along foreign keys (ties keep every option), and if nothing matches every table is used. Returns `SelectedTables` (tables, scores, matched terms, added tables, fallback). |
@@ -71,7 +74,7 @@ Error classes (`app/core/exceptions.py`):
 | `DatabaseUnavailableError` | 503 | `DATABASE_UNAVAILABLE` | The database file is missing, is not a file, or cannot be opened. |
 | `LLMOutputError` | 502 | `LLM_INVALID_OUTPUT` | The provider returned no text, or `parse_sql_draft` rejects its output. |
 | `LLMUnavailableError` | 502 | `LLM_UNAVAILABLE` | The provider call failed: an API error (for example quota, invalid key, overload) or a network error or timeout (`LLM_TIMEOUT_SECONDS`). |
-| `LLMNotConfiguredError` | 503 | `LLM_NOT_CONFIGURED` | `LLM_PROVIDER` is unknown, or `LLM_API_KEY` or `LLM_MODEL` is empty. |
+| `LLMNotConfiguredError` | 503 | `LLM_NOT_CONFIGURED` | `LLM_PROVIDER` is unknown, `LLM_MODEL` is empty, `LLM_API_KEY` is empty for a hosted provider, or Ollama does not have the model. |
 | `RestrictedDataRequestError` | 400 | `RESTRICTED_DATA` | The LLM refuses a request for personal data. |
 | `WriteRequestError` | 400 | `WRITE_NOT_ALLOWED` | The LLM refuses a request to add, change or delete data. |
 | `OffTopicQuestionError` | 400 | `OFF_TOPIC` | The LLM refuses a question the database cannot answer: general knowledge, chit-chat, meaningless input, or an attempt to change its instructions. |
@@ -291,6 +294,15 @@ each reject writes on their own; neither depends on the other.
   server. Switching later only touches `app/llm/gemini.py`. Temperature is left at the
   model default, as Google recommends for Gemini 3 models; the JSON schema and the SQL
   validator keep the output in shape.
+- **Local models through Ollama, without an SDK.** With Ollama the question and the schema
+  stay on the machine, and no API key is needed: there is no hosted service to identify
+  the caller to. Ollama listens on 127.0.0.1 by default and must stay that way, since it
+  has no authentication. Its REST API is small, so `httpx2` (already installed) is enough.
+  The context window (`num_ctx`) is set explicitly, because Ollama cuts a prompt that does
+  not fit without an error. Thinking is off by default and always sent explicitly: left to
+  the model, `gemma4:12b` reasoned for about 3,300 tokens before a short answer, about
+  200 s per question on an M4 laptop instead of 10-40 s. `LLM_BASE_URL` is read from settings only, never from a request,
+  so a caller cannot point the server at another address (SSRF).
 - **No audit record, no answer.** The audit write happens after the query runs; if it
   fails, the user gets `503 AUDIT_UNAVAILABLE` instead of the result. A gap in the audit
   trail is worse for a bank than a short outage. The audit file is separate from the bank
@@ -333,7 +345,8 @@ each reject writes on their own; neither depends on the other.
 
 **Planned (Phase 2): Smart pipeline**, in this order:
 
-1. **Selectable LLM providers.** Gemini is done. Anthropic, OpenAI and others follow behind
+1. **Selectable LLM providers.** Gemini and Ollama (local models) are done. Anthropic,
+   OpenAI and others follow behind
    the same interface: one `SQLGenerator` implementation per provider, registered in
    `app/llm/factory.py`. The pipeline, the validator and the safety layers stay unchanged.
    Each provider SDK is a new dependency.

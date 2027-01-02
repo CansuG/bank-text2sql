@@ -18,6 +18,13 @@ class Settings(BaseSettings):
     llm_model: str = ""
     llm_api_key: SecretStr = SecretStr("")
     llm_timeout_seconds: float = Field(default=30.0, gt=0)
+    # Where a local provider (Ollama) listens. Set only here, never from a request: a URL
+    # taken from a request would let callers point the server at any address (SSRF).
+    llm_base_url: str = "http://localhost:11434"
+    # Ollama models that can think (reason before answering) do so by default, which costs
+    # minutes per question on a laptop. Off unless asked for; set explicitly, so a model
+    # change does not silently change the behaviour.
+    ollama_think: bool = False
 
     bank_db_path: Path = Path("data/generated/bank.db")
     audit_db_path: Path = Path("data/generated/audit.db")

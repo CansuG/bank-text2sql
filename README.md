@@ -12,8 +12,8 @@ How it works, the safety layers and the key design decisions: [docs/architecture
 
 - [ ] Phase 1 – Foundation (partially done): data generator, read-only execution, SQL validator
       and `POST /api/v1/query` are done.
-- [ ] Phase 2 – Smart pipeline: selectable LLM providers (Gemini done; Anthropic, OpenAI and
-      others next), refusals and stated assumptions (done), semantic layer and schema docs
+- [ ] Phase 2 – Smart pipeline: selectable LLM providers (Gemini and local Ollama done; Anthropic,
+      OpenAI and others next), refusals and stated assumptions (done), semantic layer and schema docs
       (done), time parser (done), rule-based guardrail (done), audit logging (done)
 - [ ] Phase 3 – Evaluation set (done, see [evals/](evals/README.md)), then schema RAG
       measured against it (lexical table selection done and on by default,
@@ -60,13 +60,23 @@ API docs: http://127.0.0.1:8000/docs
 
 ### LLM provider
 
-Supported today: Gemini. In `.env` set `LLM_PROVIDER=gemini`, a specific model id in
-`LLM_MODEL` (pick one in [Google AI Studio](https://aistudio.google.com/)) and the key from
-AI Studio in `LLM_API_KEY`. `.env` is gitignored; never commit it. Without these values the
-endpoint answers `503 LLM_NOT_CONFIGURED`.
+Supported today: Gemini (hosted) and Ollama (a model on your own machine). `.env` is
+gitignored; never commit it. Without these values the endpoint answers
+`503 LLM_NOT_CONFIGURED`.
 
-Each question, today's date, the data period and the schema (without PII columns) are sent
-to the provider. Query results are not.
+- **Gemini:** set `LLM_PROVIDER=gemini`, a specific model id in `LLM_MODEL` (pick one in
+  [Google AI Studio](https://aistudio.google.com/)) and the key from AI Studio in
+  `LLM_API_KEY`. Each question, today's date, the data period and the schema (without PII
+  columns) are sent to Google. Query results are not.
+- **Ollama:** install it (`brew install ollama`), start it (`brew services start ollama`)
+  and pull a model (`ollama pull gemma4:12b`). Then set `LLM_PROVIDER=ollama` and
+  `LLM_MODEL=gemma4:12b`; no API key is needed, since the model runs on this machine and
+  nothing leaves it. `LLM_BASE_URL` defaults to `http://localhost:11434`. Local models are
+  slower, so raise `LLM_TIMEOUT_SECONDS` (for example to 120). `OLLAMA_THINK=false` (the
+  default) stops a thinking model from reasoning at length before it answers; on an M4
+  laptop that took `gemma4:12b` from about 200 s to 10-40 s per question. Ollama listens on 127.0.0.1
+  only; do not set `OLLAMA_HOST=0.0.0.0`, which would open the model to the network
+  without authentication.
 
 The service answers one message at a time. Time expressions such as "son 3 ay", "geçen ay",
 "Eylül" or "2025" are turned into exact date ranges in code, anchored to today ("son N ay"
