@@ -19,10 +19,9 @@ How it works, the safety layers and the key design decisions: [docs/architecture
       measured against it (lexical table selection done and on by default,
       `SCHEMA_RETRIEVAL=lexical`)
 - [ ] Phase 4 – Productionization: Docker, CI, drop the unused `httpx` dev dependency.
-      MCP interface: expose the existing text-to-SQL pipeline as one read-only MCP tool,
-      `ask_bank_data(question)`. Existing REST endpoint stays unchanged. Only the entry
-      point differs; validation, read-only connection, authorizer, PII filtering and the
-      SQL-generating LLM interface are shared.
+      MCP server over stdio (done): `ask_bank_data(question)` runs the same audited
+      pipeline as the REST endpoint; `list_tables` and `business_terms` describe what can
+      be asked. HTTP transport for MCP comes with the rest of Phase 4.
 
 Details: [Status and roadmap](docs/architecture.md#6-status-and-roadmap).
 
@@ -97,3 +96,43 @@ never contain the question; `LOG_FORMAT=json` switches them to one JSON object p
 curl -s http://127.0.0.1:8000/api/v1/query -H 'Content-Type: application/json' \
   -d '{"question": "Müşteri tipine göre kaç müşteri var?"}'
 ```
+
+### MCP server
+
+The same pipeline is available to MCP clients (Claude Desktop, Claude Code and others) as
+a stdio server with three read-only tools:
+
+- `ask_bank_data(question)`: one question in Turkish; returns the columns, at most
+  `MCP_MAX_ROWS` rows (default 100, `truncated` says when rows were left out), the SQL,
+  the explanation and the assumptions. It goes through the same guardrail, validator,
+  period check and read-only execution as `POST /api/v1/query`, and each call is recorded
+  in the audit database with `channel = 'mcp'`.
+- `list_tables()` and `business_terms(table)`: what each table holds, its Turkish terms,
+  the meaning of coded values, business rules and example questions, from the semantic
+  layer. They help the agent phrase a question; no tool runs SQL written by the agent.
+
+The server reads the same `.env` as the API, so set up the LLM provider first. To add it
+to Claude Code:
+
+```bash
+claude mcp add bank-text2sql -- uv --directory /path/to/bank-text2sql run python -m app.mcp
+```
+
+For Claude Desktop, add the same command to `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "bank-text2sql": {
+      "command": "uv",
+      "args": ["--directory", "/path/to/bank-text2sql", "run", "python", "-m", "app.mcp"]
+    }
+  }
+}
+```
+
+Two models take part: the client's model decides when to call a tool, and the provider in
+`LLM_PROVIDER` writes the SQL. Unlike the REST API, the tool result, rows included, goes to
+the client's model and so to its provider. PII columns can never be part of it, and
+`MCP_MAX_ROWS` limits how many rows go. For a setup where nothing leaves the machine, the
+client's model must be local too. Logs go to stderr, since stdout carries the protocol.

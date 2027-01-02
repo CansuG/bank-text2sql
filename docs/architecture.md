@@ -37,8 +37,9 @@ Log lines carry a request id but not the question.
 | Component | File(s) | Responsibility |
 |---|---|---|
 | API layer | `app/main.py`, `app/api/v1/query.py` | FastAPI app, `POST /api/v1/query` (`query`: calls `answer_question` with `channel="rest"` and turns the result into a `QueryResponse`), `GET /health`, and the `AppError` handler (`handle_app_error`). Dependencies `get_sql_generator` and `get_settings` can be overridden in tests. |
+| MCP server | `app/mcp/server.py`, `app/mcp/__main__.py` | `create_server`: an `MCPServer` with three read-only tools. `ask_bank_data` calls `answer_question` with `channel="mcp"` and caps the rows at `MCP_MAX_ROWS`; `list_tables` and `business_terms` describe the semantic layer. `python -m app.mcp` runs it over stdio with logs on stderr. See section 6, MCP interface. |
 | Request context | `request_context` middleware in `app/main.py` | Gives each request a UUID (`request.state.request_id`, bound to structlog context vars, returned as `X-Request-ID`). Turns any exception that is not an `AppError` into `500 INTERNAL_ERROR` in the JSON error format; the traceback goes to the log only. |
-| Logging | `app/core/logging.py` | `configure_logging`: structlog with context vars (request id), log level, UTC ISO timestamps, and `console` or `json` output (`LOG_LEVEL`, `LOG_FORMAT`), written to stdout unless another `stream` is given (a stdio MCP server needs stderr, since stdout carries its protocol). Called once in `app/main.py`. |
+| Logging | `app/core/logging.py` | `configure_logging`: structlog with context vars (request id), log level, UTC ISO timestamps, and `console` or `json` output (`LOG_LEVEL`, `LOG_FORMAT`), written to stdout unless another `stream` is given (the stdio MCP server passes stderr, since stdout carries its protocol). Called once at startup, in `app/main.py` or `app/mcp/__main__.py`. |
 | Answer service | `app/service.py` | `answer_question`: the entry point shared by every channel. Builds the generator, runs the pipeline with a `QueryTrace`, then logs `query_completed` and writes the audit record (with its `channel`, `rest` or `mcp`) for answers and errors alike. Building the generator happens inside the audited block, so an unconfigured provider is recorded too. |
 | Audit trail | `app/audit/store.py` | `AuditRecord` and `write_audit_record`: one append-only row per question, with the channel it came through, in the SQLite file at `AUDIT_DB_PATH` (table `query_audit`, WAL mode, busy timeout). `mask_identifiers` replaces 10–11 digit numbers in the question with `[MASKED]`. Columns added later (`selected_tables`, `prompt_chars`, `channel`) are added to an older audit file on its next write (`ALTER TABLE ... ADD COLUMN`). A failed write raises `AuditUnavailableError` (`503 AUDIT_UNAVAILABLE`). |
 | Request/response models | `app/schemas/query.py` | `QueryRequest`, `QueryResponse`, `ErrorResponse`. |
@@ -395,23 +396,32 @@ each reject writes on their own; neither depends on the other.
 `httpx2`, which the Starlette test client now uses, so the old `httpx` dev dependency can be
 dropped.
 
-### MCP interface (Planned, Phase 4)
+### MCP interface (done: stdio)
 
-The existing text-to-SQL pipeline will also be exposed through the Model Context Protocol,
-as one read-only MCP tool: `ask_bank_data(question)`. The REST endpoint
-`POST /api/v1/query` stays unchanged. Only the entry point differs.
+The text-to-SQL pipeline is also exposed through the Model Context Protocol
+(`app/mcp/server.py`, run with `python -m app.mcp`, SDK `mcp` 2.x). The REST endpoint
+`POST /api/v1/query` is unchanged; both call `answer_question` (`app/service.py`), so the
+guardrail, validator, period check, read-only execution and audit rule are the same.
 
-| Aspect | REST (today) | MCP (planned) |
+| Tool | What it does |
+|---|---|
+| `ask_bank_data(question)` | Validates the question like `QueryRequest` (1–500 characters, stripped), runs `answer_question` with `channel="mcp"` in a worker thread, returns a `QueryResponse` as structured content with at most `MCP_MAX_ROWS` rows. |
+| `list_tables()` | Each table's description and Turkish terms, from the semantic layer. |
+| `business_terms(table)` | One table's columns, coded values with their meaning, rules and example questions (without their SQL). |
+
+All three are annotated read-only, non-destructive and closed-world. Differences from REST:
+
+| Aspect | REST | MCP |
 |---|---|---|
-| Entry point | `POST /api/v1/query` (`query` in `app/api/v1/query.py`) | The `ask_bank_data(question)` tool |
-| Request/response models | `QueryRequest`, `QueryResponse`, `ErrorResponse` (`app/schemas/query.py`) | Tool input schema (`question`) and a tool result carrying the same fields as `QueryResponse` |
-| Error handling | `AppError` → HTTP status and `ErrorResponse` (`handle_app_error`) | `AppError` → a tool error whose text is the same Turkish `user_message`; `detail` is still logged only |
-| Transport | HTTP (FastAPI, uvicorn) | Decided in Phase 4 |
-| Shared | Request validation rules, `run_text_to_sql`, the SQL-generating LLM interface (`SQLGenerator`, provider selection, prompt, refusals), `validate_sql`, the read-only connection and authorizer, PII filtering, row cap and timeout | ← same |
+| Entry point | `POST /api/v1/query` | `ask_bank_data` tool |
+| Request id | `request_context` middleware, `X-Request-ID` | A UUID per tool call, bound to the log context and written to the audit row |
+| Errors | `AppError` → HTTP status and `ErrorResponse` | `AppError` → tool error `[ERROR_CODE] user_message`; any other exception → `[INTERNAL_ERROR]`. `detail` and raw messages are logged only |
+| Row limit | `SQL_MAX_ROWS` | `SQL_MAX_ROWS` for the query, then `MCP_MAX_ROWS` for the result (the audit row keeps the query's row count) |
+| Transport | HTTP (FastAPI, uvicorn) | stdio; logs go to stderr (`configure_logging(stream=sys.stderr)`) |
 
-**Two LLMs in MCP mode.** The MCP client's own LLM decides whether and when to call
-`ask_bank_data`, and with which question. Our pipeline then calls our own
-SQL-generating LLM (`LLM_PROVIDER`), exactly as in REST mode. Consequences:
+**Two LLMs in MCP mode.** The MCP client's own LLM decides whether and when to call a tool,
+and with which question. Our pipeline then calls our own SQL-generating LLM
+(`LLM_PROVIDER`), exactly as in REST mode. Consequences:
 
 - *Cost:* each answered question costs at least one call to the client's LLM plus one call
   to our provider, and the client's LLM may call the tool several times for one user
@@ -421,16 +431,18 @@ SQL-generating LLM (`LLM_PROVIDER`), exactly as in REST mode. Consequences:
 
 **Result data leaves the service in MCP mode.** In REST mode, query results go only to the
 caller and never to an LLM. In MCP mode, the tool result, including the result table, is
-returned to the client's LLM, so it reaches that LLM's provider. The row limit
-(`SQL_MAX_ROWS`) and PII filtering (schema context and authorizer) apply exactly as in
-REST mode, so no PII column can be part of that table.
+returned to the client's LLM, so it reaches that LLM's provider. PII filtering (schema
+context and authorizer) applies as in REST mode, so no PII column can be part of that
+table, and `MCP_MAX_ROWS` (default 100) limits how many rows go. Where nothing may leave
+the machine, the client's LLM must be local as well.
 
 **No raw SQL from the client.** No MCP tool accepts SQL from the client. SQL is generated
-only by our own pipeline, so our prompt, refusal rules and stated assumptions always apply,
-in addition to the validator and the read-only layers.
+only by our own pipeline, so our prompt, refusal rules, period check and stated
+assumptions always apply, in addition to the validator and the read-only layers. The
+semantic-layer tools return example questions without their SQL.
 
-**Open for Phase 4:** the transport (for example stdio or HTTP) and the client setup are
-decided in Phase 4.
+**Open for Phase 4:** an HTTP transport (streamable HTTP) with authentication, for clients
+that do not run the server themselves.
 
 ## 7. Known limitations
 

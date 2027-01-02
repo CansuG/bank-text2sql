@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     log_format: Literal["console", "json"] = "console"
     sql_timeout_seconds: float = Field(default=5.0, gt=0)
     sql_max_rows: int = Field(default=1000, gt=0)
+    # Rows an MCP tool call returns. The calling agent's own model (often a hosted one) reads
+    # them, so fewer leave the machine than through the REST API.
+    mcp_max_rows: int = Field(default=100, gt=0)
     # off: every table goes into the prompt. lexical: only the tables the question's
     # Turkish terms point to (app/llm/table_selector.py).
     schema_retrieval: Literal["off", "lexical"] = "lexical"
