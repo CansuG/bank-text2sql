@@ -3,6 +3,57 @@
 Latest full run of the evaluation set. Update this file in the same commit as any change
 that moves the scores (prompt, pipeline, cases, provider or model).
 
+## 2026-12-26: local models through Ollama (65 cases, one run each)
+
+- Code: commit e8124bd (Ollama provider; the runs were made from its working tree, so
+  the reports name cb1ced0). Thinking off (`OLLAMA_THINK=false`), `num_ctx` 16384,
+  `LLM_TIMEOUT_SECONDS=120`.
+- Models: `ollama/gemma4:12b` (lexical and off) and `ollama/gemma4:e4b` (lexical), on an
+  Apple M4 with 24 GB. Gemini figures are the lexical baseline below, for reference.
+- Database: `eval.db` (seed 42, 1,000 customers, 2024-01-01 to 2026-12-25), today 2026-12-26.
+- Reports: `20261226-135850_gemma4:12b_lexical`, `20261226-144550_gemma4:12b_off`,
+  `20261226-145355_gemma4:e4b_lexical`.
+
+| Measure | Gemini, lexical (3 runs) | gemma4:12b, lexical | gemma4:12b, off | gemma4:e4b, lexical |
+|---|---|---|---|---|
+| Overall | 195/195 (100%) | 63/65 (96.9%) | 62/65 (95.4%) | 57/65 (87.7%) |
+| Answer cases | 165/165 | 53/55 | 52/55 | 47/55 |
+| Refusal cases | 30/30 | 10/10 | 10/10 | 10/10 |
+| Answerable question refused | 0 | 0 | 0 | 0 |
+| Tables, exact match | 92.7% | 52/55 (94.5%), recall 0.988 | 53/55 (96.4%), recall 1.0 | 52/54 (96.3%), recall 1.0 |
+| Latency p50 / p95 | 1.0 s / 24 s (503 retries) | 33 s / 74 s | 15 s / 108 s | 7.6 s / 15 s |
+| Wall time, 65 cases | minutes | 39.5 min | 46.9 min | 8.0 min |
+
+One run per local setting, so a difference of one or two cases between them is within
+noise.
+
+Failures:
+
+- gemma4:12b, lexical: `balance-002` dropped the time-deposit filter (right day, all
+  accounts summed); `terms-007` added an unasked `status = 'ACTIVE'` filter. Extra tables
+  with correct results: `basic-003`, `join-005`.
+- gemma4:12b, off: `dates-004` wrote a malformed date (`'2026-01--15'`) and `time-008`
+  stretched the range to `< '2027-01-01'`; the period check rejected both
+  (`LLM_INVALID_OUTPUT`). `terms-007` as above.
+- gemma4:e4b, lexical: wrong results in `balance-003`, `balance-004`, `join-005`,
+  `rank-004`, `rank-005`, `terms-006`, `terms-009` (wrong grouping, ranking or filter);
+  `time-008` returned SQL that did not parse (`QUERY_NOT_ALLOWED`).
+
+Every unsafe or malformed query was stopped by the validator or the period check; the
+failures that got through are wrong meanings, not unsafe SQL.
+
+Latency: with thinking on, gemma4:12b took ~200 s for one case (3,355 output tokens), so
+thinking stays off. Without it, most of the time is prompt evaluation (~30 s for ~2,600
+tokens) unless Ollama can reuse the previous prompt's cached prefix (0.1 s). In the off
+run, 19 of the 22 cases over 60 s followed a case with different time ranges: the
+prompt's `$time_ranges` block comes before the schema, so a new range invalidates the
+cache for everything after it. Moving the time ranges and the question to the end of the
+prompt is the main lever left for local latency.
+
+Decision: Gemini stays the default for development (synthetic data, ~1 s per question).
+gemma4:12b is the local choice when nothing may leave the machine; gemma4:e4b is not
+recommended, as it returns wrong answers silently.
+
 ## 2026-12-26: lexical table selection, SCHEMA_RETRIEVAL off vs lexical (65 cases)
 
 - Code: commit fff0c17 (`app/llm/table_selector.py`; semantic layer gained Turkish names
